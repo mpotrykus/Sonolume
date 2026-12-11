@@ -267,7 +267,7 @@ public class EngineTests
 
         engine.RemoveGroup("drums");
 
-        Assert.Null(engine.Project.FindZone("kick")!.GroupId);
+        Assert.Empty(engine.Project.FindZone("kick")!.GroupIds);
         engine.Push(KickNoteOn(engine, 1f));
         engine.Tick(0f);
         var c = KickColor(engine);

@@ -59,7 +59,7 @@ Future inputs (OSC, audio analysis, host automation) add `SourceKind` members an
 - Mapping modes: **Set** (persistent value), **Trigger** (one-shot, release ignored), **Gate** (release ends the effect).
 - Retrigger restarts the effect envelope.
 - A zone targeted by any Trigger/Gate mapping (directly or via a group) is *event-driven*: idle is dark and effects light it. Other zones show their steady color.
-- Group composition per tick: brightness, saturation and effect intensity multiply; hue adds as an offset; active ANDs. Groups nest via `ParentId`.
+- Group composition per tick: brightness, saturation and effect intensity multiply; hue adds as an offset; active ANDs. A zone can belong to any number of groups (`GroupIds`); groups don't nest.
 - Parameters are stored in raw units (`ParamInfos` holds range and default); mappings write normalized 0..1 values through `Transform` (input window, invert, curve, output range).
 - Zone color is HSB from Hue/Saturation/Brightness params; palettes are modeled but not yet used by effects.
 - Terms: **Layout** is Sonolume's zone geometry, **Frame** is a rendered state, **SignalRGB canvas** is the pixel surface SignalRGB samples.

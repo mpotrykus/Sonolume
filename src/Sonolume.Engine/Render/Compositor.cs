@@ -118,6 +118,9 @@ public sealed class Compositor
     /// <summary>Elapsed beats since the host started transport; frozen while stopped, unused when free-running.
     /// Effects read this (not their own elapsed time) so tempo-synced zones stay in phase with each other.</summary>
     private double songBeats;
+    private double breathSeconds;
+    private const double BreathePeriodSeconds = 2.4;
+    private const float BreatheFloor = 0.12f;
 
     public Compositor(Project project, EffectRegistry effects)
     {
@@ -126,11 +129,16 @@ public sealed class Compositor
         groupsById = project.Groups.ToDictionary(g => g.Id);
         zones = new ZoneRuntime[project.Zones.Count];
         for (int i = 0; i < zones.Length; i++)
-            zones[i] = new ZoneRuntime(project.Zones[i], i, BuildChain(project.Zones[i].GroupId));
+            zones[i] = new ZoneRuntime(project.Zones[i], i, BuildChain(project.Zones[i].GroupIds));
         RefreshEventDriven(project.Mappings);
     }
 
     public int ZoneCount => zones.Length;
+
+    /// <summary>When set, that zone idles as a slow brightness pulse of its own color instead of its normal idle
+    /// look (dark for event-driven zones), so the physical LEDs show which zone is selected for editing. Zones with
+    /// a running effect are left alone so triggered effects still read correctly.</summary>
+    public string? BreathingZoneId { get; set; }
 
     internal IReadOnlyList<ZoneRuntime> Zones => zones;
 
@@ -196,6 +204,8 @@ public sealed class Compositor
         bool tempoSynced = bpm > 0.0;
         float beatsPerSecond = tempoSynced ? (float)(bpm / 60.0) : 0f;
         if (tempoSynced && isPlaying) songBeats += dt * beatsPerSecond;
+        breathSeconds += dt;
+        float breathLevel = BreatheFloor + (1f - BreatheFloor) * (float)(0.5 - 0.5 * Math.Cos(breathSeconds * 2 * Math.PI / BreathePeriodSeconds));
 
         foreach (var z in zones)
         {
@@ -210,7 +220,8 @@ public sealed class Compositor
 
             if (z.Effects.Count == 0)
             {
-                RenderIdle(z, cells, p);
+                if (BreathingZoneId is not null && z.Zone.Id == BreathingZoneId) cells.Fill(p.ZoneColor.Scale(breathLevel));
+                else RenderIdle(z, cells, p);
             }
             else
             {
@@ -386,15 +397,6 @@ public sealed class Compositor
         return result;
     }
 
-    private Group[] BuildChain(string? groupId)
-    {
-        var chain = new List<Group>();
-        var seen = new HashSet<string>();
-        while (groupId is not null && seen.Add(groupId) && groupsById.TryGetValue(groupId, out var g))
-        {
-            chain.Add(g);
-            groupId = g.ParentId;
-        }
-        return chain.ToArray();
-    }
+    private Group[] BuildChain(IEnumerable<string> groupIds) =>
+        groupIds.Select(id => groupsById.TryGetValue(id, out var g) ? g : null).OfType<Group>().ToArray();
 }

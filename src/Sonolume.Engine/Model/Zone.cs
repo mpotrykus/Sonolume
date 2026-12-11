@@ -15,7 +15,16 @@ public sealed class Zone
     /// <summary>Clockwise rotation of the zone's rendered content, in degrees. Any value is allowed; angles that
     /// aren't a multiple of 90 are bilinear-sampled, and content rotated past the zone's edge is filled black.</summary>
     public float Rotation { get; set; }
-    public string? GroupId { get; set; }
+    /// <summary>Every group this zone belongs to; each one's params are composed onto the zone.</summary>
+    public List<string> GroupIds { get; set; } = new();
+
+    /// <summary>Reads the single-group field older project files used, folding it into <see cref="GroupIds"/>. Never written.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("groupId")]
+    public string? LegacyGroupId
+    {
+        get => null;
+        set { if (value is not null && !GroupIds.Contains(value)) GroupIds.Add(value); }
+    }
     /// <summary>Stacking order among overlapping zones; higher draws on top. Ties break by list order.</summary>
     public int ZIndex { get; set; }
     /// <summary>How this zone composites over lower-ZIndex zones wherever their rects overlap it.</summary>
@@ -32,7 +41,7 @@ public sealed class Zone
         InvertX = InvertX,
         InvertY = InvertY,
         Rotation = Rotation,
-        GroupId = GroupId,
+        GroupIds = new List<string>(GroupIds),
         ZIndex = ZIndex,
         Blend = Blend,
         Params = Params.Clone(),
@@ -43,14 +52,12 @@ public sealed class Group
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    public string? ParentId { get; set; }
     public ParamSet Params { get; set; } = new();
 
     public Group Clone() => new()
     {
         Id = Id,
         Name = Name,
-        ParentId = ParentId,
         Params = Params.Clone(),
     };
 }

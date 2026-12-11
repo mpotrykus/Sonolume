@@ -35,7 +35,7 @@ public class ProjectJsonTests
         Assert.Equal(0.04f, kick.Rect.X, 4);
         Assert.Equal(0f, kick.Params[ParamId.Hue], 4);
         Assert.Equal(0.25f, kick.Params[ParamId.EffectDecay], 4);
-        Assert.Equal("drums", kick.GroupId);
+        Assert.Equal(new[] { "drums" }, kick.GroupIds);
 
         var cc7 = copy.Mappings.Single(m => m.Id == "cc7");
         Assert.Equal(SourceKind.MidiCC, cc7.Source.Kind);
@@ -62,27 +62,42 @@ public class ProjectJsonTests
     public void UnknownZoneGroupId_IsRejected()
     {
         var project = Project.CreateDefault();
-        project.FindZone("kick")!.GroupId = "nope";
+        project.FindZone("kick")!.GroupIds.Add("nope");
         var json = ProjectJson.Serialize(project);
         Assert.Throws<InvalidDataException>(() => ProjectJson.Deserialize(json));
     }
 
     [Fact]
-    public void UnknownGroupParentId_IsRejected()
+    public void DuplicateZoneGroupId_IsRejected()
     {
         var project = Project.CreateDefault();
-        project.Groups.Add(new Group { Id = "child", ParentId = "nope" });
+        project.FindZone("kick")!.GroupIds.Add("drums");
         var json = ProjectJson.Serialize(project);
         Assert.Throws<InvalidDataException>(() => ProjectJson.Deserialize(json));
     }
 
     [Fact]
-    public void CyclicGroupParentChain_IsRejected()
+    public void ZoneInMultipleGroups_RoundTrips()
     {
         var project = Project.CreateDefault();
-        project.Groups.Add(new Group { Id = "a", ParentId = "b" });
-        project.Groups.Add(new Group { Id = "b", ParentId = "a" });
-        var json = ProjectJson.Serialize(project);
-        Assert.Throws<InvalidDataException>(() => ProjectJson.Deserialize(json));
+        project.Groups.Add(new Group { Id = "fx", Name = "Fx" });
+        project.FindZone("kick")!.GroupIds.Add("fx");
+
+        var copy = ProjectJson.Deserialize(ProjectJson.Serialize(project));
+
+        Assert.Equal(new[] { "drums", "fx" }, copy.FindZone("kick")!.GroupIds);
+    }
+
+    [Fact]
+    public void LegacySingleGroupId_IsMigratedIntoGroupIds()
+    {
+        var json = System.Text.RegularExpressions.Regex.Replace(
+            ProjectJson.Serialize(Project.CreateDefault()),
+            @"""groupIds"":\s*\[\s*""drums""\s*\]",
+            @"""groupId"": ""drums""");
+
+        var copy = ProjectJson.Deserialize(json);
+
+        Assert.Equal(new[] { "drums" }, copy.FindZone("kick")!.GroupIds);
     }
 }

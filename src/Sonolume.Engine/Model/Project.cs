@@ -57,14 +57,13 @@ public sealed class Project
         catch { Groups.Remove(group); throw; }
     }
 
-    /// <summary>Removes a group, ungrouping its zones, reparenting its child groups to top-level, and removing
+    /// <summary>Removes a group, taking it out of every zone's membership, and removing
     /// mappings that targeted it. Returns false if no group had that id.</summary>
     public bool RemoveGroup(string id)
     {
         int removed = Groups.RemoveAll(g => g.Id == id);
         if (removed == 0) return false;
-        foreach (var z in Zones) if (z.GroupId == id) z.GroupId = null;
-        foreach (var g in Groups) if (g.ParentId == id) g.ParentId = null;
+        foreach (var z in Zones) z.GroupIds.RemoveAll(gid => gid == id);
         Mappings.RemoveAll(m => m.Target.Kind == TargetKind.Group && m.Target.Id == id);
         return true;
     }
@@ -83,7 +82,7 @@ public sealed class Project
         catch { Groups[index] = previous; throw; }
     }
 
-    /// <summary>Checks id uniqueness, group/parent references, parent-chain cycles, and mapping targets.
+    /// <summary>Checks id uniqueness, zone group references, and mapping targets.
     /// Shared by JSON deserialize and every structural CRUD mutation.</summary>
     public void ValidateIntegrity()
     {
@@ -103,33 +102,20 @@ public sealed class Project
 
         foreach (var z in Zones)
         {
-            if (z.GroupId is not null && !groupIds.Contains(z.GroupId))
-                throw new InvalidDataException($"Zone '{z.Id}' references unknown group '{z.GroupId}'.");
+            var seen = new HashSet<string>();
+            foreach (var gid in z.GroupIds)
+            {
+                if (!groupIds.Contains(gid))
+                    throw new InvalidDataException($"Zone '{z.Id}' references unknown group '{gid}'.");
+                if (!seen.Add(gid))
+                    throw new InvalidDataException($"Zone '{z.Id}' lists group '{gid}' more than once.");
+            }
         }
-
-        foreach (var g in Groups)
-        {
-            if (g.ParentId is not null && !groupIds.Contains(g.ParentId))
-                throw new InvalidDataException($"Group '{g.Id}' references unknown parent group '{g.ParentId}'.");
-        }
-
-        foreach (var g in Groups) CheckNoParentCycle(g);
 
         foreach (var m in Mappings)
         {
             bool known = m.Target.Kind == TargetKind.Zone ? zoneIds.Contains(m.Target.Id) : groupIds.Contains(m.Target.Id);
             if (!known) throw new InvalidDataException($"Mapping '{m.Id}' targets unknown {m.Target}.");
-        }
-    }
-
-    private void CheckNoParentCycle(Group group)
-    {
-        var seen = new HashSet<string> { group.Id };
-        string? parentId = group.ParentId;
-        while (parentId is not null)
-        {
-            if (!seen.Add(parentId)) throw new InvalidDataException($"Group '{group.Id}' has a cyclic parent chain.");
-            parentId = FindGroup(parentId)?.ParentId;
         }
     }
 
@@ -162,7 +148,8 @@ public sealed class Project
 
     private static Zone MakeZone(string id, string name, RectF rect, float hue, string? groupId)
     {
-        var zone = new Zone { Id = id, Name = name, Rect = rect, GroupId = groupId };
+        var zone = new Zone { Id = id, Name = name, Rect = rect };
+        if (groupId is not null) zone.GroupIds.Add(groupId);
         zone.Params[ParamId.Hue] = hue;
         zone.Params[ParamId.Saturation] = 1f;
         zone.Params[ParamId.Brightness] = 1f;

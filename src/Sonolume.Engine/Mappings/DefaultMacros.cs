@@ -82,6 +82,11 @@ public static class DefaultMacros
     public static List<Mapping> For(Project project, TargetRef target)
     {
         var (channel, baseNote) = AllocateOctave(project.Mappings, target);
+        return For(target, channel, baseNote);
+    }
+
+    private static List<Mapping> For(TargetRef target, int channel, int baseNote)
+    {
         var mappings = new List<Mapping>();
 
         mappings.Add(new Mapping
@@ -161,6 +166,34 @@ public static class DefaultMacros
             if (note >= baseNote && note < baseNote + NotesPerOctave) return false;
         }
         return true;
+    }
+
+    /// <summary>Repacks every zone (topmost layer first) and then every group, in list order, onto consecutive
+    /// octaves - channel 0 octave 0 upward, spilling to the next channel after ten - rewriting each target's macro
+    /// mappings and pinning its Key mapping's note and channel to the same slot. Key mappings that aren't a plain
+    /// MIDI note (learned onto a CC, say) are left alone.</summary>
+    public static void AssignInOrder(Project project)
+    {
+        var targets = project.Zones.OrderByDescending(z => z.ZIndex).Select(z => TargetRef.Zone(z.Id))
+            .Concat(project.Groups.Select(g => TargetRef.Group(g.Id)))
+            .ToList();
+
+        project.Mappings.RemoveAll(m => m.Id.StartsWith("macro:", StringComparison.Ordinal));
+        for (int i = 0; i < targets.Count; i++)
+        {
+            int slot = Math.Min(i, ChannelCount * OctavesPerChannel - 1);
+            int channel = slot / OctavesPerChannel;
+            int baseNote = slot % OctavesPerChannel * NotesPerOctave;
+            var target = targets[i];
+
+            project.Mappings.AddRange(For(target, channel, baseNote));
+            foreach (var m in project.Mappings)
+            {
+                if (m.Target != target || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
+                if (m.Source.Kind != SourceKind.MidiNote) continue;
+                m.Source = SourceAddress.Note(baseNote + KeyOffset, channel);
+            }
+        }
     }
 
     /// <summary>Re-derives every macro-convention mapping from the fixed convention, for every zone and group, in

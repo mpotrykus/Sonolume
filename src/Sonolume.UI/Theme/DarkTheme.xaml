@@ -543,7 +543,11 @@
                     <Grid>
                         <Border x:Name="Border" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
                             <DockPanel LastChildFill="True">
-                                <ContentPresenter DockPanel.Dock="Left" ContentSource="Icon" Width="20" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                <Grid DockPanel.Dock="Left" Width="20" Margin="0,0,10,0" VerticalAlignment="Center">
+                                    <ContentPresenter ContentSource="Icon" />
+                                    <TextBlock x:Name="CheckGlyph" Text="&#xE73E;" FontFamily="{StaticResource IconFontFamily}" FontSize="14"
+                                               HorizontalAlignment="Center" Visibility="Collapsed" />
+                                </Grid>
                                 <Path x:Name="SubmenuArrow" DockPanel.Dock="Right" Data="M0,0 L4,4 L0,8 Z" Fill="{StaticResource MutedForegroundBrush}"
                                       Margin="10,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
                                 <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True" />
@@ -561,6 +565,9 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Border" Property="Background" Value="{StaticResource InputBackgroundHoverBrush}" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{StaticResource DisabledForegroundBrush}" />

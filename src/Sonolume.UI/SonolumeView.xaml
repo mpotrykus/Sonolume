@@ -66,6 +66,11 @@
                                 </MenuItem.Icon>
                             </MenuItem>
                             <Separator Style="{StaticResource AppMenuSeparatorStyle}" />
+                            <MenuItem x:Name="SnapMenuItem" Header="Snap" IsCheckable="True" IsChecked="True" StaysOpenOnClick="True" Style="{StaticResource AppMenuItemStyle}" Click="SnapMenuItem_Click"
+                                      ToolTip="Snap zones to the canvas edges, other zones, and 15&#176; rotation steps while dragging" />
+                            <MenuItem x:Name="BreatheMenuItem" Header="Breathe selected zone" IsCheckable="True" StaysOpenOnClick="True" Style="{StaticResource AppMenuItemStyle}" Click="BreatheMenuItem_Click"
+                                      ToolTip="Pulse the selected zone on the real LEDs so it is easy to find" />
+                            <Separator Style="{StaticResource AppMenuSeparatorStyle}" />
                             <MenuItem x:Name="ImportSignalRgbMenuItem" Header="Import from SignalRGB" Style="{StaticResource AppMenuItemStyle}" Click="ImportSignalRgb_Click">
                                 <MenuItem.Icon>
                                     <TextBlock Text="&#xE896;" Style="{StaticResource IconGlyphStyle}" />
@@ -109,6 +114,8 @@
 
                         <DockPanel LastChildFill="True" Margin="0,0,0,6">
                             <TextBlock Text="Zones" Style="{StaticResource SectionHeaderTextStyle}" VerticalAlignment="Center" />
+                            <Button x:Name="AutoAssignButton" Content="&#xE8AB;" Margin="8,0,0,0" HorizontalAlignment="Left" Style="{StaticResource IconButtonStyle}" Click="AutoAssign_Click"
+                                    ToolTip="Auto-assign keys: give every zone, then every group, its own octave in list order" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" DockPanel.Dock="Right">
                                 <Button Content="&#xE710;" Style="{StaticResource IconButtonStyle}" Click="AddZone_Click" ToolTip="Add zone" />
                                 <Button x:Name="RemoveZoneButton" Content="&#xE738;" Margin="6,0,0,0" Style="{StaticResource IconButtonStyle}" Click="RemoveZone_Click" ToolTip="Remove zone" IsEnabled="False" />
@@ -143,16 +150,22 @@
                                 <Button x:Name="RemoveGroupButton" Content="&#xE738;" Margin="6,0,0,0" Style="{StaticResource IconButtonStyle}" Click="RemoveGroup_Click" ToolTip="Remove group" IsEnabled="False" />
                             </StackPanel>
                         </DockPanel>
-                        <ListBox x:Name="GroupList" MaxHeight="240" SelectionChanged="GroupList_SelectionChanged">
+                        <ListBox x:Name="GroupList" MaxHeight="240" SelectionChanged="GroupList_SelectionChanged"
+                                 AllowDrop="True" PreviewMouseLeftButtonDown="GroupList_PreviewMouseLeftButtonDown" PreviewMouseMove="GroupList_PreviewMouseMove"
+                                 DragOver="GroupList_DragOver" Drop="GroupList_Drop">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Column="1" Text="{Binding KeyLabel}" Foreground="{StaticResource KeyLabelBrush}"
+                                        <TextBlock Grid.Column="0" Text="&#xE700;" FontFamily="{StaticResource IconFontFamily}" FontSize="12"
+                                                   Foreground="{StaticResource MutedForegroundBrush}" Margin="0,0,8,0"
+                                                   VerticalAlignment="Center" Cursor="SizeAll" ToolTip="Drag to reorder" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="2" Text="{Binding KeyLabel}" Foreground="{StaticResource KeyLabelBrush}"
                                                    Margin="8,0,0,0" VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>
@@ -189,10 +202,12 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Button x:Name="OctaveDownButton" Grid.Column="0" Content="&#x25C0; Octave" Padding="10,2" Click="OctaveDown_Click" ToolTip="Shift keyboard down an octave" />
                             <TextBlock x:Name="KeyboardRangeText" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource CaptionTextStyle}" />
-                            <Button x:Name="OctaveUpButton" Grid.Column="2" Content="Octave &#x25B6;" Padding="10,2" Click="OctaveUp_Click" ToolTip="Shift keyboard up an octave" />
+                            <ComboBox x:Name="KeyboardChannelCombo" Grid.Column="2" Margin="0,0,8,0" MinWidth="72" ToolTip="MIDI channel the on-screen keyboard sends on" />
+                            <Button x:Name="OctaveUpButton" Grid.Column="3" Content="Octave &#x25B6;" Padding="10,2" Click="OctaveUp_Click" ToolTip="Shift keyboard up an octave" />
                         </Grid>
                     </StackPanel>
                 </Grid>
@@ -226,8 +241,14 @@
                             </DockPanel>
 
                             <DockPanel Margin="0,0,0,8">
-                                <TextBlock Text="Group" Width="72" Style="{StaticResource FieldLabelTextStyle}" />
-                                <ComboBox x:Name="ZoneGroupCombo" DisplayMemberPath="Name" SelectionChanged="ZoneGroupCombo_SelectionChanged" />
+                                <TextBlock Text="Groups" Width="72" Style="{StaticResource FieldLabelTextStyle}" />
+                                <Border Background="{StaticResource InputBackgroundBrush}" BorderBrush="{StaticResource InputBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="6,4" MinHeight="32">
+                                    <DockPanel>
+                                        <Button x:Name="AddZoneGroupButton" DockPanel.Dock="Right" Content="&#xE710;" Style="{StaticResource IconButtonStyle}" Width="22" Height="22" Margin="6,0,0,0"
+                                                VerticalAlignment="Center" Click="AddZoneGroup_Click" ToolTip="Add to a group" />
+                                        <WrapPanel x:Name="ZoneGroupsPills" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Border>
                             </DockPanel>
 
                             <DockPanel Margin="0,0,0,16">
@@ -255,11 +276,6 @@
                             <DockPanel Margin="0,0,0,8">
                                 <TextBlock Text="Name" Width="72" Style="{StaticResource FieldLabelTextStyle}" />
                                 <TextBox x:Name="GroupNameBox" LostFocus="GroupField_Commit" KeyDown="GroupField_KeyDown" />
-                            </DockPanel>
-
-                            <DockPanel Margin="0,0,0,8">
-                                <TextBlock Text="Parent" Width="72" Style="{StaticResource FieldLabelTextStyle}" />
-                                <ComboBox x:Name="GroupParentCombo" DisplayMemberPath="Name" SelectionChanged="GroupParentCombo_SelectionChanged" />
                             </DockPanel>
 
                             <DockPanel Margin="0,0,0,16">

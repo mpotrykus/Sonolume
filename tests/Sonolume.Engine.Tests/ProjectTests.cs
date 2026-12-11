@@ -25,7 +25,7 @@ public class ProjectTests
         var project = Project.CreateDefault();
         int before = project.Zones.Count;
 
-        Assert.Throws<InvalidDataException>(() => project.AddZone(new Zone { Id = "new", GroupId = "nope" }));
+        Assert.Throws<InvalidDataException>(() => project.AddZone(new Zone { Id = "new", GroupIds = { "nope" } }));
 
         Assert.Equal(before, project.Zones.Count);
     }
@@ -68,11 +68,11 @@ public class ProjectTests
         var project = Project.CreateDefault();
         var originalName = project.FindZone("kick")!.Name;
 
-        Assert.Throws<InvalidDataException>(() => project.UpdateZone("kick", z => z.GroupId = "nope"));
+        Assert.Throws<InvalidDataException>(() => project.UpdateZone("kick", z => z.GroupIds.Add("nope")));
 
         var kick = project.FindZone("kick")!;
         Assert.Equal(originalName, kick.Name);
-        Assert.Equal("drums", kick.GroupId);
+        Assert.Equal(new[] { "drums" }, kick.GroupIds);
     }
 
     [Fact]
@@ -90,33 +90,18 @@ public class ProjectTests
     }
 
     [Fact]
-    public void AddGroup_CyclicParent_Throws()
+    public void RemoveGroup_RemovesMembershipFromEveryZoneAndRemovesMappings()
     {
         var project = Project.CreateDefault();
-        project.AddGroup(new Group { Id = "a", ParentId = "drums" });
-
-        Assert.Throws<InvalidDataException>(() => project.UpdateGroup("drums", g => g.ParentId = "a"));
-    }
-
-    [Fact]
-    public void AddGroup_SelfParent_Throws()
-    {
-        var project = Project.CreateDefault();
-        Assert.Throws<InvalidDataException>(() => project.AddGroup(new Group { Id = "self", ParentId = "self" }));
-    }
-
-    [Fact]
-    public void RemoveGroup_UngroupsZonesReparentsChildGroupsAndRemovesMappings()
-    {
-        var project = Project.CreateDefault();
-        project.AddGroup(new Group { Id = "child", ParentId = "drums" });
+        project.AddGroup(new Group { Id = "fx" });
+        project.UpdateZone("kick", z => z.GroupIds.Add("fx"));
         project.Mappings.Add(new Mapping { Id = "group-map", Source = SourceAddress.CC(1), Target = TargetRef.Group("drums") });
 
         Assert.True(project.RemoveGroup("drums"));
 
         Assert.Null(project.FindGroup("drums"));
-        Assert.All(project.Zones, z => Assert.Null(z.GroupId));
-        Assert.Null(project.FindGroup("child")!.ParentId);
+        Assert.All(project.Zones, z => Assert.DoesNotContain("drums", z.GroupIds));
+        Assert.Equal(new[] { "fx" }, project.FindZone("kick")!.GroupIds);
         Assert.DoesNotContain(project.Mappings, m => m.Id == "group-map");
     }
 

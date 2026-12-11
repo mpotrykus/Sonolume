@@ -48,6 +48,25 @@ public sealed class SonolumeSession : IDisposable
     /// not persisted and not part of undo/redo.</summary>
     public string? SelectedZoneId { get; set; }
 
+    private string? sentBreathingZoneId;
+    private bool breatheSelected;
+
+    /// <summary>Whether the selected zone pulses on the real LEDs so it's easy to find while editing.</summary>
+    public bool BreatheSelected
+    {
+        get => breatheSelected;
+        set { breatheSelected = value; SyncBreathing(); }
+    }
+
+    /// <summary>Pushes the current breathing target to the engine; cheap to call repeatedly, it only posts on change.</summary>
+    public void SyncBreathing()
+    {
+        string? wanted = breatheSelected ? SelectedZoneId : null;
+        if (wanted == sentBreathingZoneId) return;
+        sentBreathingZoneId = wanted;
+        Runner.Post(e => e.BreathingZoneId = wanted);
+    }
+
     /// <summary>Path last opened or saved to, so "Save" can write back without prompting. UI-thread-only;
     /// not persisted and not part of undo/redo.</summary>
     public string? CurrentFilePath { get; set; }
@@ -129,6 +148,35 @@ public sealed class SonolumeSession : IDisposable
         AddDefaultMappings(e, TargetRef.Zone(zone.Id));
     });
 
+    /// <summary>Adds a copy of <paramref name="template"/> as one undo step: a fresh id and default mappings (so it
+    /// gets its own key octave), the template's effect on the new Key mapping, and a small diagonal offset per
+    /// <paramref name="offsetSteps"/> so a pasted zone doesn't sit exactly on top of its source.</summary>
+    public string PasteZone(Zone template, string? effectId, int offsetSteps)
+    {
+        string id = Guid.NewGuid().ToString("N")[..8];
+        MutateWithUndo(e =>
+        {
+            var zone = template.Clone();
+            zone.Id = id;
+            zone.Name = $"{template.Name} copy";
+            float shift = 0.03f * offsetSteps;
+            zone.Rect = new Engine.Core.RectF(
+                Math.Clamp(template.Rect.X + shift, 0f, Math.Max(0f, 1f - template.Rect.W)),
+                Math.Clamp(template.Rect.Y + shift, 0f, Math.Max(0f, 1f - template.Rect.H)),
+                template.Rect.W, template.Rect.H);
+            zone.ZIndex = e.Project.Zones.Count;
+            zone.GroupIds.RemoveAll(gid => e.Project.Groups.All(g => g.Id != gid));
+
+            e.AddZone(zone);
+            var target = TargetRef.Zone(id);
+            AddDefaultMappings(e, target);
+            if (effectId is null) return;
+            foreach (var m in e.Project.Mappings)
+                if (m.Target == target && m.Mode is MappingMode.Trigger or MappingMode.Gate) m.EffectId = effectId;
+        });
+        return id;
+    }
+
     /// <summary>Wires the note-per-param convention (see <see cref="DefaultMacros"/>) plus a Gate "Key" mapping
     /// on the target's auto-assigned octave, shared by every path that creates a zone or group (manual add,
     /// SignalRGB import) so they all light up immediately the same way.</summary>
@@ -208,6 +256,10 @@ public sealed class SonolumeSession : IDisposable
         e.AddGroup(group);
         AddDefaultMappings(e, TargetRef.Group(group.Id));
     });
+
+    public void ReorderGroups(IReadOnlyList<string> orderedIds) => MutateWithUndo(e => e.ReorderGroups(orderedIds));
+
+    public void AutoAssign() => MutateWithUndo(e => e.AutoAssign());
 
     public void RemoveGroup(string id) => MutateWithUndo(e => e.RemoveGroup(id));
 

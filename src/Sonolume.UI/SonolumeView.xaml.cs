@@ -47,12 +47,14 @@ public partial class SonolumeView : UserControl
     private SelectionKind currentKind = SelectionKind.None;
     private string? currentId;
     private bool isRefreshingLists;
-    private bool suppressCombo;
     private bool suppressInvertToggles;
     private bool suppressParamsRefresh;
     private Action<ParamId, float>? paramsActiveOnChange;
     private Point zoneDragStart;
     private bool zoneDragArmed;
+    private readonly Dictionary<int, int> heldKeyboardChannels = new();
+    private Point groupDragStart;
+    private bool groupDragArmed;
     private bool effectSectionExpanded;
     private bool zoneGeometryExpanded;
     private bool keyboardExpanded;
@@ -159,8 +161,19 @@ public partial class SonolumeView : UserControl
         Preview.ZoneRectCommitted += CommitZoneRect;
         Preview.ZoneRotationCommitted += CommitZoneRotation;
 
-        VirtualKeyboard.NoteOn += note => session.Enqueue(MidiEvent.NoteOn(0, note, VirtualKeyboardVelocity, Clock.Now()));
-        VirtualKeyboard.NoteOff += note => session.Enqueue(MidiEvent.NoteOff(0, note, 0f, Clock.Now()));
+        KeyboardChannelCombo.ItemsSource = Enumerable.Range(0, 16).Select(channel => new ChannelOption(channel, $"CH {channel + 1}")).ToList();
+        KeyboardChannelCombo.SelectedIndex = 0;
+        VirtualKeyboard.NoteOn += note =>
+        {
+            int channel = (KeyboardChannelCombo.SelectedItem as ChannelOption)?.Value ?? 0;
+            heldKeyboardChannels[note] = channel;
+            session.Enqueue(MidiEvent.NoteOn(channel, note, VirtualKeyboardVelocity, Clock.Now()));
+        };
+        VirtualKeyboard.NoteOff += note =>
+        {
+            int channel = heldKeyboardChannels.Remove(note, out var held) ? held : 0;
+            session.Enqueue(MidiEvent.NoteOff(channel, note, 0f, Clock.Now()));
+        };
         VirtualKeyboard.NoteHovered += note => KeyboardNoteText.Text = note is { } n ? FormatNoteName(n) : "";
         VirtualKeyboard.RangeChanged += RefreshKeyboardRange;
         RefreshKeyboardRange();
@@ -187,6 +200,10 @@ public partial class SonolumeView : UserControl
     }
 
     private static Color WithAlpha(Color color, byte alpha) => Color.FromArgb(alpha, color.R, color.G, color.B);
+
+    private void SnapMenuItem_Click(object sender, RoutedEventArgs e) => Preview.SnapEnabled = SnapMenuItem.IsChecked;
+
+    private void BreatheMenuItem_Click(object sender, RoutedEventArgs e) => session.BreatheSelected = BreatheMenuItem.IsChecked;
 
     private void CommitZoneRect(string id, RectF rect)
     {
@@ -217,6 +234,7 @@ public partial class SonolumeView : UserControl
         var snapshot = session.Runner.LatestSnapshot;
         Preview.Snapshot = snapshot;
         Preview.SelectedZoneId = session.SelectedZoneId;
+        session.SyncBreathing();
 
         if (snapshot is not null)
         {
@@ -329,12 +347,7 @@ public partial class SonolumeView : UserControl
             SetIfNotFocused(ZoneRotationBox, Fmt(zone.Rotation));
             SetIfNotFocused(ZoneCellsHBox, zone.CellsH.ToString());
 
-            if (!ZoneGroupCombo.IsDropDownOpen)
-            {
-                suppressCombo = true;
-                SetGroupCombo(ZoneGroupCombo, project, zone.GroupId, excludeId: null);
-                suppressCombo = false;
-            }
+            RefreshZoneGroups(zone, project);
 
             RefreshKeyControls(TargetRef.Zone(zone.Id), TargetKind.Zone, project, ZoneKeyOctaveCombo, ZoneChannelCombo);
             RefreshParamsLive(zone.Params);
@@ -347,13 +360,6 @@ public partial class SonolumeView : UserControl
             if (group is null) { ClearSelection(); return; }
 
             SetIfNotFocused(GroupNameBox, group.Name);
-
-            if (!GroupParentCombo.IsDropDownOpen)
-            {
-                suppressCombo = true;
-                SetGroupCombo(GroupParentCombo, project, group.ParentId, excludeId: group.Id);
-                suppressCombo = false;
-            }
 
             RefreshKeyControls(TargetRef.Group(group.Id), TargetKind.Group, project, GroupKeyOctaveCombo, GroupChannelCombo);
             RefreshParamsLive(group.Params);
@@ -593,6 +599,81 @@ public partial class SonolumeView : UserControl
         return (hit as ListBoxItem)?.DataContext as ZoneRow;
     }
 
+    private void AutoAssign_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            session.AutoAssign();
+        }
+        catch (Exception ex)
+        {
+            AppDialog.ShowMessage(OwnerWindow, ex.Message, "Auto-assign");
+        }
+        RefreshEditor();
+    }
+
+    // --- Group list drag-and-drop reordering (reorders Project.Groups) ---
+
+    private void GroupList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        groupDragStart = e.GetPosition(GroupList);
+        groupDragArmed = GroupAt(groupDragStart) is not null;
+    }
+
+    private void GroupList_PreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!groupDragArmed || e.LeftButton != MouseButtonState.Pressed) return;
+        var pos = e.GetPosition(GroupList);
+        if (Math.Abs(pos.X - groupDragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(pos.Y - groupDragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+
+        groupDragArmed = false;
+        if (GroupAt(groupDragStart) is not { } group) return;
+        DragDrop.DoDragDrop(GroupList, group.Id, DragDropEffects.Move);
+    }
+
+    private void GroupList_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(typeof(string)) ? DragDropEffects.Move : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void GroupList_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(typeof(string)) is not string draggedId) return;
+        var list = (GroupList.ItemsSource as IEnumerable<GroupRow>)?.ToList();
+        if (list is null) return;
+
+        int fromIndex = list.FindIndex(r => r.Id == draggedId);
+        if (fromIndex < 0) return;
+
+        var target = GroupAt(e.GetPosition(GroupList));
+        int toIndex = target is not null ? list.FindIndex(r => r.Id == target.Id) : list.Count - 1;
+        if (toIndex == fromIndex) return;
+
+        var moved = list[fromIndex];
+        list.RemoveAt(fromIndex);
+        if (toIndex > fromIndex) toIndex--;
+        list.Insert(toIndex, moved);
+
+        try
+        {
+            session.ReorderGroups(list.Select(r => r.Id).ToList());
+        }
+        catch (Exception ex)
+        {
+            AppDialog.ShowMessage(OwnerWindow, ex.Message, "Reorder groups");
+        }
+        RefreshEditor();
+    }
+
+    private GroupRow? GroupAt(Point position)
+    {
+        var hit = VisualTreeHelper.HitTest(GroupList, position)?.VisualHit;
+        while (hit is not null && hit is not ListBoxItem) hit = VisualTreeHelper.GetParent(hit);
+        return (hit as ListBoxItem)?.DataContext as GroupRow;
+    }
+
     private void GroupList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (isRefreshingLists) return;
@@ -662,9 +743,7 @@ public partial class SonolumeView : UserControl
         ZoneCellsHBox.Text = zone.CellsH.ToString();
         ZoneRotationBox.Text = Fmt(zone.Rotation);
 
-        suppressCombo = true;
-        SetGroupCombo(ZoneGroupCombo, project, zone.GroupId, excludeId: null);
-        suppressCombo = false;
+        RefreshZoneGroups(zone, project);
 
         string zoneId = zone.Id;
         ParamsTitle.Text = zone.Name;
@@ -752,6 +831,51 @@ public partial class SonolumeView : UserControl
         RefreshEditor();
     }
 
+    private Zone? zoneClipboard;
+    private string? zoneClipboardEffectId;
+    private int zonePasteCount;
+
+    private void CopySelectedZone()
+    {
+        if (currentKind != SelectionKind.Zone || currentId is null) return;
+        var project = projectSnapshot ?? session.GetProjectCopy();
+        var zone = project.FindZone(currentId);
+        if (zone is null) return;
+
+        zoneClipboard = zone.Clone();
+        zoneClipboardEffectId = project.Mappings
+            .FirstOrDefault(m => m.Target.Kind == TargetKind.Zone && m.Target.Id == zone.Id && m.Mode is MappingMode.Trigger or MappingMode.Gate)?.EffectId;
+        zonePasteCount = 0;
+    }
+
+    private void CutSelectedZone()
+    {
+        if (currentKind != SelectionKind.Zone || currentId is null) return;
+        string id = currentId;
+        CopySelectedZone();
+        if (zoneClipboard is null) return;
+        session.RemoveZone(id);
+        ClearSelection();
+        RefreshEditor();
+    }
+
+    private void PasteZone()
+    {
+        if (zoneClipboard is null) return;
+        string id;
+        try
+        {
+            id = session.PasteZone(zoneClipboard, zoneClipboardEffectId, ++zonePasteCount);
+        }
+        catch (Exception ex)
+        {
+            AppDialog.ShowMessage(OwnerWindow, ex.Message, "Paste zone");
+            return;
+        }
+        RefreshEditor();
+        SelectZone(id);
+    }
+
     private void ZoneField_Commit(object sender, RoutedEventArgs e) => CommitZoneFields();
 
     private void ZoneField_KeyDown(object sender, KeyEventArgs e)
@@ -822,17 +946,86 @@ public partial class SonolumeView : UserControl
         RefreshEditor();
     }
 
-    private void ZoneGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void RefreshZoneGroups(Zone zone, Project project)
     {
-        if (suppressCombo || currentKind != SelectionKind.Zone || currentId is null) return;
-        if (ZoneGroupCombo.SelectedItem is not GroupOption option) return;
-        var zone = projectSnapshot?.FindZone(currentId);
-        if (zone is not null && zone.GroupId == option.Id) return;
+        ZoneGroupsPills.Children.Clear();
+        var members = project.Groups.Where(g => zone.GroupIds.Contains(g.Id)).ToList();
+        AddZoneGroupButton.IsEnabled = members.Count < project.Groups.Count;
 
-        string id = currentId;
+        if (members.Count == 0)
+        {
+            ZoneGroupsPills.Children.Add(new TextBlock
+            {
+                Text = "No groups",
+                Style = (Style)FindResource("MutedTextStyle"),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            return;
+        }
+
+        foreach (var g in members)
+        {
+            string groupId = g.Id;
+            var remove = new Button
+            {
+                Content = "\uE711",
+                Style = (Style)FindResource("PlainIconButtonStyle"),
+                FontFamily = (FontFamily)FindResource("IconFontFamily"),
+                FontSize = 9,
+                Padding = new Thickness(5, 0, 0, 0),
+                ToolTip = "Remove from group",
+            };
+            remove.Click += (_, _) => ToggleZoneGroup(zone.Id, groupId, member: false);
+
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            content.Children.Add(new TextBlock { Text = g.Name, VerticalAlignment = VerticalAlignment.Center });
+            content.Children.Add(remove);
+
+            ZoneGroupsPills.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x4D, 0, 0, 0)),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(10, 2, 6, 2),
+                Margin = new Thickness(0, 2, 4, 2),
+                Child = content,
+            });
+        }
+    }
+
+    private void AddZoneGroup_Click(object sender, RoutedEventArgs e)
+    {
+        if (currentKind != SelectionKind.Zone || currentId is null) return;
+        var project = projectSnapshot ?? session.GetProjectCopy();
+        var zone = project.FindZone(currentId);
+        if (zone is null) return;
+
+        string zoneId = zone.Id;
+        var menu = new ContextMenu
+        {
+            Style = (Style)FindResource("AppContextMenuStyle"),
+            PlacementTarget = AddZoneGroupButton,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+        };
+        foreach (var g in project.Groups.Where(g => !zone.GroupIds.Contains(g.Id)))
+        {
+            string groupId = g.Id;
+            var item = new MenuItem { Header = g.Name, Style = (Style)FindResource("AppMenuItemStyle") };
+            item.Click += (_, _) => ToggleZoneGroup(zoneId, groupId, member: true);
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    private void ToggleZoneGroup(string zoneId, string groupId, bool member)
+    {
         try
         {
-            session.UpdateZone(id, z => z.GroupId = option.Id);
+            session.UpdateZone(zoneId, z =>
+            {
+                z.GroupIds.RemoveAll(id => id == groupId);
+                if (member) z.GroupIds.Add(groupId);
+            });
         }
         catch (Exception ex)
         {
@@ -855,10 +1048,6 @@ public partial class SonolumeView : UserControl
         liveBlendTarget = null;
 
         GroupNameBox.Text = group.Name;
-
-        suppressCombo = true;
-        SetGroupCombo(GroupParentCombo, project, group.ParentId, excludeId: group.Id);
-        suppressCombo = false;
 
         string groupId = group.Id;
         ParamsTitle.Text = group.Name;
@@ -893,12 +1082,10 @@ public partial class SonolumeView : UserControl
         var group = project.FindGroup(currentId);
         if (group is null) return;
 
-        int zoneCount = project.Zones.Count(z => z.GroupId == group.Id);
-        int childCount = project.Groups.Count(g => g.ParentId == group.Id);
+        int zoneCount = project.Zones.Count(z => z.GroupIds.Contains(group.Id));
         int mappingCount = project.Mappings.Count(m => m.Target.Kind == TargetKind.Group && m.Target.Id == group.Id);
         var parts = new List<string>();
-        if (zoneCount > 0) parts.Add($"{zoneCount} zone(s) will be ungrouped");
-        if (childCount > 0) parts.Add($"{childCount} child group(s) will be moved to top level");
+        if (zoneCount > 0) parts.Add($"{zoneCount} zone(s) will leave the group");
         if (mappingCount > 0) parts.Add($"{mappingCount} mapping(s) will be removed");
         string impact = parts.Count > 0 ? "\n\n" + string.Join("; ", parts) + "." : "";
 
@@ -932,25 +1119,6 @@ public partial class SonolumeView : UserControl
         try
         {
             session.UpdateGroup(id, g => g.Name = name);
-        }
-        catch (Exception ex)
-        {
-            AppDialog.ShowMessage(OwnerWindow, ex.Message, "Update group");
-        }
-        RefreshEditor();
-    }
-
-    private void GroupParentCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (suppressCombo || currentKind != SelectionKind.Group || currentId is null) return;
-        if (GroupParentCombo.SelectedItem is not GroupOption option) return;
-        var group = projectSnapshot?.FindGroup(currentId);
-        if (group is not null && group.ParentId == option.Id) return;
-
-        string id = currentId;
-        try
-        {
-            session.UpdateGroup(id, g => g.ParentId = option.Id);
         }
         catch (Exception ex)
         {
@@ -1139,6 +1307,14 @@ public partial class SonolumeView : UserControl
         }
 
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (e.Key is Key.C or Key.X or Key.V && e.OriginalSource is not TextBoxBase)
+        {
+            if (e.Key == Key.C) CopySelectedZone();
+            else if (e.Key == Key.X) CutSelectedZone();
+            else PasteZone();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Z) { session.Undo(); RefreshEditor(); e.Handled = true; }
         else if (e.Key == Key.Y) { session.Redo(); RefreshEditor(); e.Handled = true; }
         else if (e.Key == Key.S) { ProjectFileDialogs.Save(OwnerWindow, session); e.Handled = true; }
@@ -1692,34 +1868,6 @@ public partial class SonolumeView : UserControl
         return stack;
     }
 
-    private static void SetGroupCombo(ComboBox combo, Project project, string? selectedId, string? excludeId)
-    {
-        var exclude = excludeId is null ? new HashSet<string>() : DescendantsOf(project, excludeId);
-        if (excludeId is not null) exclude.Add(excludeId);
-
-        var options = new List<GroupOption> { new(null, "(none)") };
-        options.AddRange(project.Groups.Where(g => !exclude.Contains(g.Id)).Select(g => new GroupOption(g.Id, g.Name)));
-
-        combo.ItemsSource = options;
-        combo.SelectedItem = options.FirstOrDefault(o => o.Id == selectedId) ?? options[0];
-    }
-
-    private static HashSet<string> DescendantsOf(Project project, string groupId)
-    {
-        var result = new HashSet<string>();
-        var stack = new Stack<string>();
-        stack.Push(groupId);
-        while (stack.Count > 0)
-        {
-            string current = stack.Pop();
-            foreach (var g in project.Groups)
-            {
-                if (g.ParentId == current && result.Add(g.Id)) stack.Push(g.Id);
-            }
-        }
-        return result;
-    }
-
     private static void SetIfNotFocused(TextBox box, string value)
     {
         if (!box.IsFocused && box.Text != value) box.Text = value;
@@ -1823,19 +1971,6 @@ public partial class SonolumeView : UserControl
     {
         brush.Freeze();
         return brush;
-    }
-
-    private sealed class GroupOption
-    {
-        public GroupOption(string? id, string name)
-        {
-            Id = id;
-            Name = name;
-        }
-
-        public string? Id { get; }
-
-        public string Name { get; }
     }
 
     /// <summary>Zone list row view-model: the zone plus its mapped key(s), formatted the same way as the

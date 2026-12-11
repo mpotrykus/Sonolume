@@ -22,6 +22,8 @@ public sealed class PreviewControl : FrameworkElement
     private const double ZoneCornerRadius = 4;
     private const float RotateSnapStep = 15f;
     private const float RotateSnapTolerance = 4f;
+    private const double NudgePixels = 1;
+    private const double BigNudgePixels = 10;
 
     private static readonly Pen OutlinePen = MakePen(Color.FromArgb(40, 255, 255, 255), 1);
     private static readonly Pen SelectedPen = MakePen(Color.FromArgb(230, 108, 108, 245), 2);
@@ -49,6 +51,9 @@ public sealed class PreviewControl : FrameworkElement
     {
         Focusable = true;
     }
+
+    public bool SnapEnabled { get; set; } = true;
+
 
     public EngineSnapshot? Snapshot
     {
@@ -331,7 +336,7 @@ public sealed class PreviewControl : FrameworkElement
             // 0 degrees points straight up (where the handle starts, above the top-center handle);
             // positive degrees sweep clockwise, matching RotateTransform's convention.
             float degrees = NormalizeDegrees((float)(Math.Atan2(rx, -ry) * 180.0 / Math.PI));
-            liveDragRotation = SnapAngle(degrees);
+            liveDragRotation = SnapEnabled ? SnapAngle(degrees) : degrees;
             InvalidateVisual();
             return;
         }
@@ -358,8 +363,8 @@ public sealed class PreviewControl : FrameworkElement
         float edgeBottom = dragStartRect.Y + dragStartRect.H + (bottom ? dy : 0f);
 
         float tolX = (float)(SnapPixels / w), tolY = (float)(SnapPixels / h);
-        var xCandidates = BuildSnapCandidates(horizontal: true);
-        var yCandidates = BuildSnapCandidates(horizontal: false);
+        var xCandidates = SnapEnabled ? BuildSnapCandidates(horizontal: true) : new List<float>();
+        var yCandidates = SnapEnabled ? BuildSnapCandidates(horizontal: false) : new List<float>();
 
         if (dragMode == DragMode.Move)
         {
@@ -390,6 +395,39 @@ public sealed class PreviewControl : FrameworkElement
         float x = edgeLeft, y = edgeTop, rw = edgeRight - edgeLeft, rh = edgeBottom - edgeTop;
         liveDragRect = new RectF(x, y, Math.Clamp(rw, MinZoneSize, 1f), Math.Clamp(rh, MinZoneSize, 1f));
         InvalidateVisual();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (!editable || snapshot is null || dragMode != DragMode.None || selectedZoneId is not { } id) return;
+
+        double step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? BigNudgePixels : NudgePixels;
+        float dx = 0f, dy = 0f;
+        switch (e.Key)
+        {
+            case Key.Left: dx = -(float)(step / Math.Max(1, ActualWidth)); break;
+            case Key.Right: dx = (float)(step / Math.Max(1, ActualWidth)); break;
+            case Key.Up: dy = -(float)(step / Math.Max(1, ActualHeight)); break;
+            case Key.Down: dy = (float)(step / Math.Max(1, ActualHeight)); break;
+            default: return;
+        }
+        e.Handled = true;
+
+        var zone = snapshot.Zones.FirstOrDefault(z => z.Id == id);
+        if (zone is null) return;
+        var current = draggingZoneId == id && liveDragRect is { } live ? live : zone.Rect;
+        var moved = new RectF(
+            Math.Clamp(current.X + dx, 0f, 1f - current.W),
+            Math.Clamp(current.Y + dy, 0f, 1f - current.H),
+            current.W, current.H);
+        if (Approximately(moved, current)) return;
+
+        draggingZoneId = id;
+        draggingZoneRotation = zone.Rotation;
+        liveDragRect = moved;
+        InvalidateVisual();
+        ZoneRectCommitted?.Invoke(id, moved);
     }
 
     /// <summary>Canvas edges (0, 1) plus every other zone's near/far edge on the given axis, for snapping.</summary>
