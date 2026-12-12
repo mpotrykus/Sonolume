@@ -47,6 +47,7 @@ public partial class SonolumeView : UserControl
     private SelectionKind currentKind = SelectionKind.None;
     private string? currentId;
     private bool isRefreshingLists;
+    private string? renamingId;
     private bool suppressInvertToggles;
     private bool suppressParamsRefresh;
     private Action<ParamId, float>? paramsActiveOnChange;
@@ -131,7 +132,7 @@ public partial class SonolumeView : UserControl
     private static readonly ChannelOption[] ChannelOptions =
     [
         new(SourceAddress.Any, "Any"),
-        .. Enumerable.Range(0, 16).Select(channel => new ChannelOption(channel, $"CH {channel + 1}")),
+        .. Enumerable.Range(0, 16).Select(channel => new ChannelOption(channel, $"CH{channel + 1}")),
     ];
 
     private sealed record KeyOctaveOption(int Note, string Label);
@@ -151,6 +152,7 @@ public partial class SonolumeView : UserControl
         ZoneChannelCombo.ItemsSource = ChannelOptions;
         ZoneChannelCombo.SelectedIndex = 0;
         GroupChannelCombo.ItemsSource = ChannelOptions;
+        MultiChannelCombo.ItemsSource = ChannelOptions;
         GroupChannelCombo.SelectedIndex = 0;
 
         ZoneKeyOctaveCombo.ItemsSource = KeyOctaveOptions;
@@ -161,7 +163,7 @@ public partial class SonolumeView : UserControl
         Preview.ZoneRectCommitted += CommitZoneRect;
         Preview.ZoneRotationCommitted += CommitZoneRotation;
 
-        KeyboardChannelCombo.ItemsSource = Enumerable.Range(0, 16).Select(channel => new ChannelOption(channel, $"CH {channel + 1}")).ToList();
+        KeyboardChannelCombo.ItemsSource = Enumerable.Range(0, 16).Select(channel => new ChannelOption(channel, $"CH{channel + 1}")).ToList();
         KeyboardChannelCombo.SelectedIndex = 0;
         VirtualKeyboard.NoteOn += note =>
         {
@@ -184,6 +186,7 @@ public partial class SonolumeView : UserControl
         editorTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
         editorTimer.Tick += (_, _) => RefreshEditor();
 
+        AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(EndRenameOnOutsideClick), true);
         Loaded += (_, _) => { RefreshPreview(); RefreshEditor(); previewTimer.Start(); editorTimer.Start(); };
         Unloaded += (_, _) => { previewTimer.Stop(); editorTimer.Stop(); };
     }
@@ -233,7 +236,10 @@ public partial class SonolumeView : UserControl
     {
         var snapshot = session.Runner.LatestSnapshot;
         Preview.Snapshot = snapshot;
+        var selectedZoneIds = currentKind == SelectionKind.Zone ? SelectedIds() : [];
+        session.SelectedZoneIds = selectedZoneIds;
         Preview.SelectedZoneId = session.SelectedZoneId;
+        Preview.SelectedZoneIds = selectedZoneIds;
         session.SyncBreathing();
 
         if (snapshot is not null)
@@ -287,11 +293,11 @@ public partial class SonolumeView : UserControl
 
         isRefreshingLists = true;
         ReconcileList(ZoneList,
-            project.Zones.OrderByDescending(z => z.ZIndex).Select(z => new ZoneRow(z, zoneKeyLabels.GetValueOrDefault(z.Id))),
-            currentKind == SelectionKind.Zone ? currentId : null, r => r.Id);
+            project.Zones.OrderByDescending(z => z.ZIndex).Select(z => new ZoneRow(z, zoneKeyLabels.GetValueOrDefault(z.Id), z.Id == renamingId)),
+            currentKind == SelectionKind.Zone ? currentId : null, r => r.Id, (a, b) => a.Name == b.Name && a.KeyLabel == b.KeyLabel && a.IsEditing == b.IsEditing);
         ReconcileList(GroupList,
-            project.Groups.Select(g => new GroupRow(g, groupKeyLabels.GetValueOrDefault(g.Id))),
-            currentKind == SelectionKind.Group ? currentId : null, r => r.Id);
+            project.Groups.Select(g => new GroupRow(g, groupKeyLabels.GetValueOrDefault(g.Id), g.Id == renamingId)),
+            currentKind == SelectionKind.Group ? currentId : null, r => r.Id, (a, b) => a.Name == b.Name && a.KeyLabel == b.KeyLabel && a.IsEditing == b.IsEditing);
         isRefreshingLists = false;
 
         SyncExternalSelection(project);
@@ -319,11 +325,27 @@ public partial class SonolumeView : UserControl
         }
     }
 
-    private static void ReconcileList<T>(ListBox listBox, IEnumerable<T> items, string? selectedId, Func<T, string> idOf)
+    /// <summary>Rebuilds the rows only when something visible changed: replacing <c>ItemsSource</c> drops the
+    /// multi-selection and the shift-click anchor, and this runs on a timer. Row objects are therefore reused, so
+    /// selection handlers must read the live data from the project snapshot, never from a row.</summary>
+    private static void ReconcileList<T>(ListBox listBox, IEnumerable<T> items, string? primaryId, Func<T, string> idOf, Func<T, T, bool> same)
     {
         var list = items.ToList();
+        if (listBox.ItemsSource is IList<T> existing && existing.Count == list.Count
+            && existing.Zip(list).All(p => idOf(p.First) == idOf(p.Second) && same(p.First, p.Second)))
+        {
+            if (primaryId is not null && !listBox.SelectedItems.OfType<T>().Any(i => idOf(i) == primaryId))
+            {
+                listBox.SelectedItem = existing.FirstOrDefault(i => idOf(i) == primaryId);
+            }
+            return;
+        }
+
+        var selectedIds = listBox.SelectedItems.OfType<T>().Select(idOf).ToHashSet();
+        if (primaryId is not null) selectedIds.Add(primaryId);
         listBox.ItemsSource = list;
-        if (selectedId is not null) listBox.SelectedItem = list.FirstOrDefault(i => idOf(i) == selectedId);
+        listBox.SelectedItems.Clear();
+        foreach (var item in list.Where(i => selectedIds.Contains(idOf(i)))) listBox.SelectedItems.Add(item);
     }
 
     private void RefreshOpenPanel(Project project)
@@ -353,6 +375,8 @@ public partial class SonolumeView : UserControl
             RefreshParamsLive(zone.Params);
             RefreshEffectKeyControls(TargetRef.Zone(zone.Id), project);
             RefreshBlendKeyControls(TargetRef.Zone(zone.Id), zone.Blend);
+            RefreshMultiChannel(project);
+            RefreshMultiGroups(project);
         }
         else if (currentKind == SelectionKind.Group)
         {
@@ -364,6 +388,7 @@ public partial class SonolumeView : UserControl
             RefreshKeyControls(TargetRef.Group(group.Id), TargetKind.Group, project, GroupKeyOctaveCombo, GroupChannelCombo);
             RefreshParamsLive(group.Params);
             RefreshEffectKeyControls(TargetRef.Group(group.Id), project);
+            RefreshMultiChannel(project);
         }
     }
 
@@ -473,6 +498,32 @@ public partial class SonolumeView : UserControl
         if (sender is ComboBox { SelectedItem: KeyOctaveOption option }) session.SetKeyOctave(target, option.Note);
     }
 
+    private void MultiChannelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (suppressChannelCombo || currentId is null) return;
+        if (MultiChannelCombo.SelectedItem is not ChannelOption option) return;
+        var kind = currentKind == SelectionKind.Zone ? TargetKind.Zone : TargetKind.Group;
+        session.SetKeyChannels(SelectedIds().Select(id => new TargetRef(kind, id)).ToList(), option.Value);
+        RefreshEditor();
+    }
+
+    private void RefreshMultiChannel(Project project)
+    {
+        if (MultiKeyPanel.Visibility != Visibility.Visible || MultiChannelCombo.IsDropDownOpen) return;
+        var kind = currentKind == SelectionKind.Zone ? TargetKind.Zone : TargetKind.Group;
+        var ids = SelectedIds().ToHashSet();
+        var channels = project.Mappings
+            .Where(m => m.Enabled && m.Target.Kind == kind && ids.Contains(m.Target.Id) && m.Mode is MappingMode.Trigger or MappingMode.Gate)
+            .Select(m => m.Source.Channel)
+            .Distinct()
+            .ToList();
+
+        suppressChannelCombo = true;
+        MultiChannelCombo.SelectedItem = channels.Count == 1 ? ChannelOptions.FirstOrDefault(o => o.Value == channels[0]) : null;
+        suppressChannelCombo = false;
+        MultiChannelCombo.IsEnabled = channels.Count > 0;
+    }
+
     private void ChannelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (suppressChannelCombo) return;
@@ -496,6 +547,8 @@ public partial class SonolumeView : UserControl
         ZoneIdentityPanel.Visibility = Visibility.Collapsed;
         GroupIdentityPanel.Visibility = Visibility.Collapsed;
         ZoneGeometryBorder.Visibility = Visibility.Collapsed;
+        MultiKeyPanel.Visibility = Visibility.Collapsed;
+        MultiGroupsPanel.Visibility = Visibility.Collapsed;
         EmptyFieldsPanel.Visibility = Visibility.Visible;
         ParamsPanel.Children.Clear();
         ParamsTitle.Visibility = Visibility.Collapsed;
@@ -518,13 +571,17 @@ public partial class SonolumeView : UserControl
     private void ZoneList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (isRefreshingLists) return;
-        if (ZoneList.SelectedItem is not ZoneRow row) return;
+        var rows = ZoneList.SelectedItems.OfType<ZoneRow>().ToList();
+        if (rows.Count == 0) return;
+        var primary = e.AddedItems.OfType<ZoneRow>().LastOrDefault()
+            ?? rows.FirstOrDefault(r => currentKind == SelectionKind.Zone && r.Id == currentId)
+            ?? rows[^1];
         isRefreshingLists = true;
-        GroupList.SelectedItem = null;
+        GroupList.SelectedItems.Clear();
         isRefreshingLists = false;
         currentKind = SelectionKind.Zone;
-        currentId = row.Id;
-        LoadZonePanel(row.Zone, projectSnapshot!);
+        currentId = primary.Id;
+        if (projectSnapshot?.FindZone(primary.Id) is { } zone) LoadZonePanel(zone, projectSnapshot);
         UpdateRemoveButtonsEnabled();
     }
 
@@ -532,6 +589,242 @@ public partial class SonolumeView : UserControl
     {
         RemoveZoneButton.IsEnabled = currentKind == SelectionKind.Zone;
         RemoveGroupButton.IsEnabled = currentKind == SelectionKind.Group;
+        MoveZoneButtons.IsEnabled = currentKind == SelectionKind.Zone;
+        MoveGroupButtons.IsEnabled = currentKind == SelectionKind.Group;
+    }
+
+    // --- Inline rename and manual reordering ---
+
+    private enum MoveTarget { Up, Down, Top, Bottom }
+
+    private void MoveZoneTop_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Top);
+    private void MoveZoneUp_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Up);
+    private void MoveZoneDown_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Down);
+    private void MoveZoneBottom_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Bottom);
+    private void MoveGroupTop_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Top);
+    private void MoveGroupUp_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Up);
+    private void MoveGroupDown_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Down);
+    private void MoveGroupBottom_Click(object sender, RoutedEventArgs e) => MoveSelected(MoveTarget.Bottom);
+
+    private void MoveSelected(MoveTarget target)
+    {
+        if (currentId is null) return;
+        List<string> ids;
+        if (currentKind == SelectionKind.Zone) ids = (ZoneList.ItemsSource as IEnumerable<ZoneRow>)?.Select(r => r.Id).ToList() ?? [];
+        else if (currentKind == SelectionKind.Group) ids = (GroupList.ItemsSource as IEnumerable<GroupRow>)?.Select(r => r.Id).ToList() ?? [];
+        else return;
+
+        var selected = SelectedIdsIncluding(currentId).ToHashSet();
+        var moved = new List<string>(ids);
+        switch (target)
+        {
+            case MoveTarget.Top:
+                moved = ids.Where(selected.Contains).Concat(ids.Where(id => !selected.Contains(id))).ToList();
+                break;
+            case MoveTarget.Bottom:
+                moved = ids.Where(id => !selected.Contains(id)).Concat(ids.Where(selected.Contains)).ToList();
+                break;
+            case MoveTarget.Up:
+                for (int i = 1; i < moved.Count; i++)
+                {
+                    if (selected.Contains(moved[i]) && !selected.Contains(moved[i - 1])) (moved[i], moved[i - 1]) = (moved[i - 1], moved[i]);
+                }
+                break;
+            case MoveTarget.Down:
+                for (int i = moved.Count - 2; i >= 0; i--)
+                {
+                    if (selected.Contains(moved[i]) && !selected.Contains(moved[i + 1])) (moved[i], moved[i + 1]) = (moved[i + 1], moved[i]);
+                }
+                break;
+        }
+        if (moved.SequenceEqual(ids)) return;
+
+        try
+        {
+            if (currentKind == SelectionKind.Zone) session.ReorderZones(moved);
+            else session.ReorderGroups(moved);
+        }
+        catch (Exception ex)
+        {
+            AppDialog.ShowMessage(OwnerWindow, ex.Message, "Reorder");
+        }
+        RefreshEditor();
+
+        // Bring the whole selection into view; if it is taller than the viewport, the edge being moved toward wins.
+        var list = currentKind == SelectionKind.Zone ? ZoneList : GroupList;
+        var rows = (list.ItemsSource as IEnumerable<object>)?.Where(r => selected.Contains(RowId(r)!)).ToList();
+        if (rows is { Count: > 0 })
+        {
+            bool movingUp = target is MoveTarget.Up or MoveTarget.Top;
+            list.ScrollIntoView(movingUp ? rows[^1] : rows[0]);
+            list.ScrollIntoView(movingUp ? rows[0] : rows[^1]);
+        }
+    }
+
+    private void SelectEdge(bool top)
+    {
+        if (currentKind == SelectionKind.Zone && ZoneList.ItemsSource is IEnumerable<ZoneRow> zones)
+        {
+            if ((top ? zones.FirstOrDefault() : zones.LastOrDefault()) is not { } row) return;
+            SelectZone(row.Id);
+            ZoneList.ScrollIntoView(ZoneList.SelectedItem);
+        }
+        else if (currentKind == SelectionKind.Group && GroupList.ItemsSource is IEnumerable<GroupRow> groups)
+        {
+            if ((top ? groups.FirstOrDefault() : groups.LastOrDefault()) is not { } row) return;
+            SelectGroup(row.Id);
+            GroupList.ScrollIntoView(GroupList.SelectedItem);
+        }
+    }
+
+    private void SelectAdjacent(int delta)
+    {
+        var order = new List<(SelectionKind Kind, string Id)>();
+        order.AddRange((ZoneList.ItemsSource as IEnumerable<ZoneRow>)?.Select(r => (SelectionKind.Zone, r.Id)) ?? []);
+        order.AddRange((GroupList.ItemsSource as IEnumerable<GroupRow>)?.Select(r => (SelectionKind.Group, r.Id)) ?? []);
+        int index = order.FindIndex(o => o.Kind == currentKind && o.Id == currentId);
+        int next = index + delta;
+        if (index < 0 || next < 0 || next >= order.Count) return;
+
+        var (kind, id) = order[next];
+        if (kind == SelectionKind.Zone)
+        {
+            SelectZone(id);
+            ZoneList.ScrollIntoView(ZoneList.SelectedItem);
+        }
+        else
+        {
+            SelectGroup(id);
+            GroupList.ScrollIntoView(GroupList.SelectedItem);
+        }
+    }
+
+    private void ZoneList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInTextBox(e.OriginalSource) || ZoneAt(e.GetPosition(ZoneList)) is not { } row) return;
+        BeginRename(SelectionKind.Zone, row.Id);
+        e.Handled = true;
+    }
+
+    private void GroupList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (IsInTextBox(e.OriginalSource) || GroupAt(e.GetPosition(GroupList)) is not { } row) return;
+        BeginRename(SelectionKind.Group, row.Id);
+        e.Handled = true;
+    }
+
+    private static bool IsInTextBox(object? source)
+    {
+        var d = source as DependencyObject;
+        while (d is not null && d is not ListBoxItem)
+        {
+            if (d is TextBoxBase) return true;
+            d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        }
+        return false;
+    }
+
+    private void BeginRename(SelectionKind kind, string id)
+    {
+        renamingId = id;
+        currentKind = kind;
+        currentId = id;
+        RefreshEditor();
+        if (kind == SelectionKind.Zone) SelectZone(id);
+        else SelectGroup(id);
+    }
+
+    private TextBox? renameBox;
+
+    // A click on a non-focusable area (canvas, labels, empty panel) never moves keyboard focus, so LostFocus alone
+    // would leave the rename box open.
+    private void EndRenameOnOutsideClick(object sender, MouseButtonEventArgs e)
+    {
+        if (renamingId is null || IsInTextBox(e.OriginalSource)) return;
+        if (renameBox is { } box && box.IsLoaded && RowId(box.DataContext) == renamingId)
+        {
+            CommitRename(box, refresh: true);
+            return;
+        }
+        renamingId = null;
+        RefreshEditor();
+    }
+
+    private void RenameBox_Loaded(object sender, RoutedEventArgs e)
+    {
+        var box = (TextBox)sender;
+        if (box.DataContext is not (ZoneRow { IsEditing: true } or GroupRow { IsEditing: true })) return;
+        renameBox = box;
+        Dispatcher.BeginInvoke(() =>
+        {
+            box.Focus();
+            box.SelectAll();
+        }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private static string? RowId(object? dataContext) => dataContext switch
+    {
+        ZoneRow z => z.Id,
+        GroupRow g => g.Id,
+        _ => null,
+    };
+
+    private void RenameBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        var box = (TextBox)sender;
+        if (RowId(box.DataContext) is { } id && id == renamingId) CommitRename(box, refresh: true);
+    }
+
+    private void RenameBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        var box = (TextBox)sender;
+        if (RowId(box.DataContext) is not { } id || id != renamingId) return;
+
+        if (e.Key == Key.Escape)
+        {
+            renamingId = null;
+            e.Handled = true;
+            RefreshEditor();
+            return;
+        }
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            CommitRename(box, refresh: true);
+            return;
+        }
+        if (e.Key != Key.Tab) return;
+
+        e.Handled = true;
+        var order = new List<(SelectionKind Kind, string Id)>();
+        order.AddRange((ZoneList.ItemsSource as IEnumerable<ZoneRow>)?.Select(r => (SelectionKind.Zone, r.Id)) ?? []);
+        order.AddRange((GroupList.ItemsSource as IEnumerable<GroupRow>)?.Select(r => (SelectionKind.Group, r.Id)) ?? []);
+        int index = order.FindIndex(o => o.Id == id);
+        int next = index + (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1);
+
+        CommitRename(box, refresh: false);
+        if (next >= 0 && next < order.Count) BeginRename(order[next].Kind, order[next].Id);
+        else RefreshEditor();
+    }
+
+    private void CommitRename(TextBox box, bool refresh)
+    {
+        string? id = renamingId;
+        renamingId = null;
+        string name = box.Text.Trim();
+        if (id is not null && name.Length > 0)
+        {
+            try
+            {
+                if (box.DataContext is ZoneRow z && z.Name != name) session.UpdateZone(id, zone => zone.Name = name);
+                else if (box.DataContext is GroupRow g && g.Name != name) session.UpdateGroup(id, group => group.Name = name);
+            }
+            catch (Exception ex)
+            {
+                AppDialog.ShowMessage(OwnerWindow, ex.Message, "Rename");
+            }
+        }
+        if (refresh) RefreshEditor();
     }
 
     // --- Zone list drag-and-drop reordering (sets ZIndex to match the on-screen order) ---
@@ -539,7 +832,7 @@ public partial class SonolumeView : UserControl
     private void ZoneList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         zoneDragStart = e.GetPosition(ZoneList);
-        zoneDragArmed = ZoneAt(zoneDragStart) is not null;
+        zoneDragArmed = Keyboard.Modifiers is ModifierKeys.None && !IsInTextBox(e.OriginalSource) && ZoneAt(zoneDragStart) is not null;
     }
 
     private void ZoneList_PreviewMouseMove(object sender, MouseEventArgs e)
@@ -617,7 +910,7 @@ public partial class SonolumeView : UserControl
     private void GroupList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         groupDragStart = e.GetPosition(GroupList);
-        groupDragArmed = GroupAt(groupDragStart) is not null;
+        groupDragArmed = Keyboard.Modifiers is ModifierKeys.None && !IsInTextBox(e.OriginalSource) && GroupAt(groupDragStart) is not null;
     }
 
     private void GroupList_PreviewMouseMove(object sender, MouseEventArgs e)
@@ -677,13 +970,17 @@ public partial class SonolumeView : UserControl
     private void GroupList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (isRefreshingLists) return;
-        if (GroupList.SelectedItem is not GroupRow row) return;
+        var rows = GroupList.SelectedItems.OfType<GroupRow>().ToList();
+        if (rows.Count == 0) return;
+        var primary = e.AddedItems.OfType<GroupRow>().LastOrDefault()
+            ?? rows.FirstOrDefault(r => currentKind == SelectionKind.Group && r.Id == currentId)
+            ?? rows[^1];
         isRefreshingLists = true;
-        ZoneList.SelectedItem = null;
+        ZoneList.SelectedItems.Clear();
         isRefreshingLists = false;
         currentKind = SelectionKind.Group;
-        currentId = row.Id;
-        LoadGroupPanel(row.Group, projectSnapshot!);
+        currentId = primary.Id;
+        if (projectSnapshot?.FindGroup(primary.Id) is { } group) LoadGroupPanel(group, projectSnapshot);
         UpdateRemoveButtonsEnabled();
     }
 
@@ -697,7 +994,7 @@ public partial class SonolumeView : UserControl
         if (row is null) return;
         currentKind = SelectionKind.Zone;
         currentId = id;
-        LoadZonePanel(row.Zone, projectSnapshot!);
+        if (projectSnapshot?.FindZone(id) is { } zone) LoadZonePanel(zone, projectSnapshot);
         UpdateRemoveButtonsEnabled();
     }
 
@@ -711,8 +1008,47 @@ public partial class SonolumeView : UserControl
         if (row is null) return;
         currentKind = SelectionKind.Group;
         currentId = id;
-        LoadGroupPanel(row.Group, projectSnapshot!);
+        if (projectSnapshot?.FindGroup(id) is { } group) LoadGroupPanel(group, projectSnapshot);
         UpdateRemoveButtonsEnabled();
+    }
+
+    // --- Multi-selection ---
+
+    private List<string> SelectedIds() => currentKind switch
+    {
+        SelectionKind.Zone => ZoneList.SelectedItems.OfType<ZoneRow>().Select(r => r.Id).ToList(),
+        SelectionKind.Group => GroupList.SelectedItems.OfType<GroupRow>().Select(r => r.Id).ToList(),
+        _ => [],
+    };
+
+    private List<string> SelectedIdsIncluding(string primaryId)
+    {
+        var ids = SelectedIds();
+        return ids.Contains(primaryId) ? ids : [primaryId];
+    }
+
+    private List<TargetRef> TargetsFor(TargetRef primary) =>
+        SelectedIdsIncluding(primary.Id).Select(id => new TargetRef(primary.Kind, id)).ToList();
+
+    private void SetParamOnSelection(TargetRef primary, ParamId id, float raw)
+    {
+        if (primary.Kind != (currentKind == SelectionKind.Zone ? TargetKind.Zone : TargetKind.Group))
+        {
+            session.SetParam(primary, id, raw);
+            return;
+        }
+        foreach (var target in TargetsFor(primary)) session.SetParam(target, id, raw);
+    }
+
+    private void ApplyMultiSelectionUi()
+    {
+        var ids = SelectedIds();
+        MultiKeyPanel.Visibility = ids.Count < 2 ? Visibility.Collapsed : Visibility.Visible;
+        if (ids.Count < 2) return;
+        ZoneIdentityPanel.Visibility = Visibility.Collapsed;
+        GroupIdentityPanel.Visibility = Visibility.Collapsed;
+        ZoneGeometryBorder.Visibility = Visibility.Collapsed;
+        ParamsTitle.Text = $"{ids.Count} {(currentKind == SelectionKind.Zone ? "zones" : "groups")} selected - changes apply to all";
     }
 
     // --- Zone panel ---
@@ -748,10 +1084,13 @@ public partial class SonolumeView : UserControl
         string zoneId = zone.Id;
         ParamsTitle.Text = zone.Name;
         ParamsTitle.Visibility = Visibility.Visible;
-        RebuildParamsPanel(ParamsPanel, zone.Params, TargetRef.Zone(zoneId), (id, raw) => session.SetParam(TargetRef.Zone(zoneId), id, raw),
-            BuildBlendRow(zone, TargetRef.Zone(zoneId), mode => CommitZoneUpdate(zoneId, z => z.Blend = mode)));
+        RebuildParamsPanel(ParamsPanel, zone.Params, TargetRef.Zone(zoneId), (id, raw) => SetParamOnSelection(TargetRef.Zone(zoneId), id, raw),
+            BuildBlendRow(zone, TargetRef.Zone(zoneId), mode => CommitZonesUpdate(SelectedIdsIncluding(zoneId), z => z.Blend = mode)));
 
         RefreshKeyControls(TargetRef.Zone(zoneId), TargetKind.Zone, project, ZoneKeyOctaveCombo, ZoneChannelCombo);
+        ApplyMultiSelectionUi();
+        RefreshMultiChannel(project);
+        RefreshMultiGroups(project);
     }
 
     private void ZoneGeometryHeader_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -783,6 +1122,19 @@ public partial class SonolumeView : UserControl
     }
 
     private static string FormatNoteName(int note) => FormatSource(SourceAddress.Note(note).ToString());
+
+    private void CommitZonesUpdate(IReadOnlyList<string> zoneIds, Action<Zone> apply)
+    {
+        try
+        {
+            session.UpdateZones(zoneIds, apply);
+        }
+        catch (Exception ex)
+        {
+            AppDialog.ShowMessage(OwnerWindow, ex.Message, "Update zones");
+        }
+        RefreshEditor();
+    }
 
     private void CommitZoneUpdate(string zoneId, Action<Zone> apply)
     {
@@ -821,6 +1173,16 @@ public partial class SonolumeView : UserControl
         var project = projectSnapshot ?? session.GetProjectCopy();
         var zone = project.FindZone(currentId);
         if (zone is null) return;
+
+        var zoneIds = SelectedIdsIncluding(currentId);
+        if (zoneIds.Count > 1)
+        {
+            if (!AppDialog.ShowConfirm(OwnerWindow, $"Delete {zoneIds.Count} zones?\n\nTheir mappings will be removed too.", "Delete zones", confirmText: "Delete", destructive: true)) return;
+            session.RemoveZones(zoneIds);
+            ClearSelection();
+            RefreshEditor();
+            return;
+        }
 
         int mappingCount = project.Mappings.Count(m => m.Target.Kind == TargetKind.Zone && m.Target.Id == zone.Id);
         string impact = mappingCount > 0 ? $"\n\nThis will also remove {mappingCount} mapping(s) that target it." : "";
@@ -967,30 +1329,108 @@ public partial class SonolumeView : UserControl
         foreach (var g in members)
         {
             string groupId = g.Id;
-            var remove = new Button
-            {
-                Content = "\uE711",
-                Style = (Style)FindResource("PlainIconButtonStyle"),
-                FontFamily = (FontFamily)FindResource("IconFontFamily"),
-                FontSize = 9,
-                Padding = new Thickness(5, 0, 0, 0),
-                ToolTip = "Remove from group",
-            };
+            var remove = BuildGroupPillRemoveButton();
+            remove.ToolTip = "Remove from group";
             remove.Click += (_, _) => ToggleZoneGroup(zone.Id, groupId, member: false);
 
-            var content = new StackPanel { Orientation = Orientation.Horizontal };
-            content.Children.Add(new TextBlock { Text = g.Name, VerticalAlignment = VerticalAlignment.Center });
-            content.Children.Add(remove);
-
-            ZoneGroupsPills.Children.Add(new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(0x4D, 0, 0, 0)),
-                CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(10, 2, 6, 2),
-                Margin = new Thickness(0, 2, 4, 2),
-                Child = content,
-            });
+            ZoneGroupsPills.Children.Add(BuildGroupPill(g.Name, remove));
         }
+    }
+
+    private static Border BuildGroupPill(string name, Button remove)
+    {
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+        content.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+        content.Children.Add(remove);
+
+        return new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0x4D, 0, 0, 0)),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(10, 2, 6, 2),
+            Margin = new Thickness(0, 2, 4, 2),
+            Child = content,
+        };
+    }
+
+    private Button BuildGroupPillRemoveButton() => new()
+    {
+        Content = "\uE711",
+        Style = (Style)FindResource("PlainIconButtonStyle"),
+        FontFamily = (FontFamily)FindResource("IconFontFamily"),
+        FontSize = 9,
+        Padding = new Thickness(5, 0, 0, 0),
+        ToolTip = "Remove all selected zones from this group",
+    };
+
+    /// <summary>Groups every selected zone belongs to - the only ones the multi-select Groups row can remove.</summary>
+    private List<Group> SharedGroups(Project project, IReadOnlyList<string> zoneIds)
+    {
+        var zones = zoneIds.Select(project.FindZone).OfType<Zone>().ToList();
+        return project.Groups.Where(g => zones.Count > 0 && zones.All(z => z.GroupIds.Contains(g.Id))).ToList();
+    }
+
+    private void RefreshMultiGroups(Project project)
+    {
+        bool show = currentKind == SelectionKind.Zone && SelectedIds().Count > 1;
+        MultiGroupsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+
+        var zoneIds = SelectedIds();
+        var shared = SharedGroups(project, zoneIds);
+        AddMultiGroupButton.IsEnabled = shared.Count < project.Groups.Count;
+
+        MultiGroupsPills.Children.Clear();
+        if (shared.Count == 0)
+        {
+            MultiGroupsPills.Children.Add(new TextBlock
+            {
+                Text = "None shared",
+                Style = (Style)FindResource("MutedTextStyle"),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            return;
+        }
+
+        foreach (var g in shared)
+        {
+            string groupId = g.Id;
+            var remove = BuildGroupPillRemoveButton();
+            remove.Click += (_, _) => SetGroupForSelectedZones(groupId, member: false);
+            MultiGroupsPills.Children.Add(BuildGroupPill(g.Name, remove));
+        }
+    }
+
+    private void AddMultiGroup_Click(object sender, RoutedEventArgs e)
+    {
+        if (currentKind != SelectionKind.Zone) return;
+        var project = projectSnapshot ?? session.GetProjectCopy();
+        var sharedIds = SharedGroups(project, SelectedIds()).Select(g => g.Id).ToHashSet();
+
+        var menu = new ContextMenu
+        {
+            Style = (Style)FindResource("AppContextMenuStyle"),
+            PlacementTarget = AddMultiGroupButton,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+        };
+        foreach (var g in project.Groups.Where(g => !sharedIds.Contains(g.Id)))
+        {
+            string groupId = g.Id;
+            var item = new MenuItem { Header = g.Name, Style = (Style)FindResource("AppMenuItemStyle") };
+            item.Click += (_, _) => SetGroupForSelectedZones(groupId, member: true);
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    private void SetGroupForSelectedZones(string groupId, bool member)
+    {
+        CommitZonesUpdate(SelectedIds(), z =>
+        {
+            z.GroupIds.RemoveAll(id => id == groupId);
+            if (member) z.GroupIds.Add(groupId);
+        });
     }
 
     private void AddZoneGroup_Click(object sender, RoutedEventArgs e)
@@ -1052,9 +1492,12 @@ public partial class SonolumeView : UserControl
         string groupId = group.Id;
         ParamsTitle.Text = group.Name;
         ParamsTitle.Visibility = Visibility.Visible;
-        RebuildParamsPanel(ParamsPanel, group.Params, TargetRef.Group(groupId), (id, raw) => session.SetParam(TargetRef.Group(groupId), id, raw));
+        RebuildParamsPanel(ParamsPanel, group.Params, TargetRef.Group(groupId), (id, raw) => SetParamOnSelection(TargetRef.Group(groupId), id, raw));
 
         RefreshKeyControls(TargetRef.Group(groupId), TargetKind.Group, project, GroupKeyOctaveCombo, GroupChannelCombo);
+        ApplyMultiSelectionUi();
+        RefreshMultiChannel(project);
+        RefreshMultiGroups(project);
     }
 
     private void AddGroup_Click(object sender, RoutedEventArgs e)
@@ -1081,6 +1524,16 @@ public partial class SonolumeView : UserControl
         var project = projectSnapshot ?? session.GetProjectCopy();
         var group = project.FindGroup(currentId);
         if (group is null) return;
+
+        var groupIds = SelectedIdsIncluding(currentId);
+        if (groupIds.Count > 1)
+        {
+            if (!AppDialog.ShowConfirm(OwnerWindow, $"Delete {groupIds.Count} groups?\n\nTheir zones will leave them and their mappings will be removed.", "Delete groups", confirmText: "Delete", destructive: true)) return;
+            session.RemoveGroups(groupIds);
+            ClearSelection();
+            RefreshEditor();
+            return;
+        }
 
         int zoneCount = project.Zones.Count(z => z.GroupIds.Contains(group.Id));
         int mappingCount = project.Mappings.Count(m => m.Target.Kind == TargetKind.Group && m.Target.Id == group.Id);
@@ -1306,6 +1759,25 @@ public partial class SonolumeView : UserControl
             return;
         }
 
+        if (e.Key is Key.Up or Key.Down && currentKind != SelectionKind.None
+            && Keyboard.Modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift)
+            && e.OriginalSource is not (TextBoxBase or ComboBox))
+        {
+            bool edge = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            MoveSelected(e.Key == Key.Up ? (edge ? MoveTarget.Top : MoveTarget.Up) : (edge ? MoveTarget.Bottom : MoveTarget.Down));
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key is Key.Up or Key.Down && Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift && currentKind != SelectionKind.None
+            && e.OriginalSource is not (TextBoxBase or ComboBox or RangeBase or ScrollBar))
+        {
+            if (Keyboard.Modifiers == ModifierKeys.Shift) SelectEdge(e.Key == Key.Up);
+            else SelectAdjacent(e.Key == Key.Up ? -1 : 1);
+            e.Handled = true;
+            return;
+        }
+
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
         if (e.Key is Key.C or Key.X or Key.V && e.OriginalSource is not TextBoxBase)
         {
@@ -1423,7 +1895,7 @@ public partial class SonolumeView : UserControl
             if (suppressEffectCombo) return; // a live macro/relabel update, not the user picking an effect
             if (combo.SelectedItem is not EffectOption option) return;
             pendingEffectId = option.Id;
-            session.SetEffect(target, option.Id);
+            session.SetEffects(TargetsFor(target), option.Id);
             onEffectIdChanged(option.Id);
         };
 
@@ -1977,11 +2449,14 @@ public partial class SonolumeView : UserControl
     /// canvas's top-right zone label.</summary>
     private sealed class ZoneRow
     {
-        public ZoneRow(Zone zone, string? keyLabel)
+        public ZoneRow(Zone zone, string? keyLabel, bool isEditing)
         {
             Zone = zone;
             KeyLabel = keyLabel;
+            IsEditing = isEditing;
         }
+
+        public bool IsEditing { get; }
 
         public Zone Zone { get; }
 
@@ -1995,11 +2470,14 @@ public partial class SonolumeView : UserControl
     /// <summary>Group list row view-model: the group plus its mapped key(s), if any.</summary>
     private sealed class GroupRow
     {
-        public GroupRow(Group group, string? keyLabel)
+        public GroupRow(Group group, string? keyLabel, bool isEditing)
         {
             Group = group;
             KeyLabel = keyLabel;
+            IsEditing = isEditing;
         }
+
+        public bool IsEditing { get; }
 
         public Group Group { get; }
 

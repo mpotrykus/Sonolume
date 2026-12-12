@@ -17,6 +17,7 @@ public sealed class SonolumePlugin : AudioPluginWPF
 {
     private SonolumeSession? session;
     private string? pendingProjectJson;
+    private string? pendingFilePath;
     private DoubleAudioIOPort? output;
 
     public SonolumePlugin()
@@ -48,9 +49,14 @@ public sealed class SonolumePlugin : AudioPluginWPF
             session = new SonolumeSession();
             if (pendingProjectJson is not null)
             {
-                try { session.ImportProjectJson(pendingProjectJson); }
+                try
+                {
+                    session.ImportProjectJson(pendingProjectJson);
+                    session.RestoreFilePath(pendingFilePath);
+                }
                 catch (Exception ex) { Logger.Log("Sonolume: stored project rejected: " + ex.Message); }
                 pendingProjectJson = null;
+                pendingFilePath = null;
             }
         }
         return session;
@@ -83,6 +89,7 @@ public sealed class SonolumePlugin : AudioPluginWPF
         {
             Base = base.SaveState() is { } baseState ? Convert.ToBase64String(baseState) : null,
             Project = session is not null ? TryExport(session) : pendingProjectJson,
+            FilePath = session is not null ? session.CurrentFilePath : pendingFilePath,
         };
         return JsonSerializer.SerializeToUtf8Bytes(envelope);
     }
@@ -109,9 +116,14 @@ public sealed class SonolumePlugin : AudioPluginWPF
         if (session is null)
         {
             pendingProjectJson = envelope.Project;
+            pendingFilePath = envelope.FilePath;
             return;
         }
-        try { session.ImportProjectJson(envelope.Project); }
+        try
+        {
+            session.ImportProjectJson(envelope.Project);
+            session.RestoreFilePath(envelope.FilePath);
+        }
         catch (Exception ex) { Logger.Log("Sonolume: stored project rejected: " + ex.Message); }
     }
 
@@ -136,5 +148,6 @@ public sealed class SonolumePlugin : AudioPluginWPF
         public int Version { get; set; } = 1;
         public string? Base { get; set; }
         public string? Project { get; set; }
+        public string? FilePath { get; set; }
     }
 }

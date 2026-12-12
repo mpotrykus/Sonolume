@@ -35,13 +35,13 @@ public sealed class Engine
 
     public string InstanceId { get; }
 
-    private string? breathingZoneId;
+    private IReadOnlySet<string>? breathingZoneIds;
 
-    /// <summary>The zone to pulse on the real LEDs as an editing aid (see <see cref="Compositor.BreathingZoneId"/>); null disables it.</summary>
-    public string? BreathingZoneId
+    /// <summary>The zones to pulse on the real LEDs as an editing aid (see <see cref="Compositor.BreathingZoneIds"/>); null disables it.</summary>
+    public IReadOnlySet<string>? BreathingZoneIds
     {
-        get => breathingZoneId;
-        set { breathingZoneId = value; compositor.BreathingZoneId = value; }
+        get => breathingZoneIds;
+        set { breathingZoneIds = value; compositor.BreathingZoneIds = value; }
     }
 
     public EffectRegistry Effects { get; }
@@ -260,7 +260,7 @@ public sealed class Engine
     private void RebuildRuntime()
     {
         mappingEngine = new MappingEngine(Project.Mappings);
-        compositor = new Compositor(Project, Effects) { BreathingZoneId = breathingZoneId };
+        compositor = new Compositor(Project, Effects) { BreathingZoneIds = breathingZoneIds };
         layoutDirty = true;
     }
 }

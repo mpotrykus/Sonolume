@@ -48,7 +48,11 @@ public sealed class SonolumeSession : IDisposable
     /// not persisted and not part of undo/redo.</summary>
     public string? SelectedZoneId { get; set; }
 
-    private string? sentBreathingZoneId;
+    /// <summary>Every zone selected in the list (the multi-selection, including <see cref="SelectedZoneId"/>), so the
+    /// canvas outline and the LED breathing cover all of them. UI-thread-only; not persisted.</summary>
+    public IReadOnlyCollection<string> SelectedZoneIds { get; set; } = [];
+
+    private HashSet<string> sentBreathingZoneIds = [];
     private bool breatheSelected;
 
     /// <summary>Whether the selected zone pulses on the real LEDs so it's easy to find while editing.</summary>
@@ -61,10 +65,15 @@ public sealed class SonolumeSession : IDisposable
     /// <summary>Pushes the current breathing target to the engine; cheap to call repeatedly, it only posts on change.</summary>
     public void SyncBreathing()
     {
-        string? wanted = breatheSelected ? SelectedZoneId : null;
-        if (wanted == sentBreathingZoneId) return;
-        sentBreathingZoneId = wanted;
-        Runner.Post(e => e.BreathingZoneId = wanted);
+        var wanted = new HashSet<string>();
+        if (breatheSelected)
+        {
+            wanted.UnionWith(SelectedZoneIds);
+            if (SelectedZoneId is not null) wanted.Add(SelectedZoneId);
+        }
+        if (wanted.SetEquals(sentBreathingZoneIds)) return;
+        sentBreathingZoneIds = wanted;
+        Runner.Post(e => e.BreathingZoneIds = wanted.Count == 0 ? null : wanted);
     }
 
     /// <summary>Path last opened or saved to, so "Save" can write back without prompting. UI-thread-only;
@@ -95,6 +104,32 @@ public sealed class SonolumeSession : IDisposable
         Runner.Post(e => e.LoadProject(project));
         ClearHistory();
         HasUnsavedChanges = false;
+    }
+
+    /// <summary>Re-attaches a project restored from a host's saved state to the file it was last opened from or saved
+    /// to, so "Save" keeps writing there instead of prompting. The file on disk is the clean point: if it is gone, the
+    /// link is dropped; if it differs from the restored project, the project counts as having unsaved changes.</summary>
+    public void RestoreFilePath(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path))
+        {
+            CurrentFilePath = null;
+            return;
+        }
+
+        CurrentFilePath = path;
+        try
+        {
+            string onDisk = ProjectJson.Serialize(ProjectJson.Deserialize(System.IO.File.ReadAllText(path)));
+            string current = ExportProjectJson();
+            savedSnapshot = onDisk;
+            HasUnsavedChanges = current != onDisk;
+        }
+        catch (Exception)
+        {
+            // Unreadable or invalid file: keep the link, treat the restored project as unsaved so Save rewrites it.
+            HasUnsavedChanges = true;
+        }
     }
 
     public void NewProject(string name)
@@ -234,6 +269,16 @@ public sealed class SonolumeSession : IDisposable
 
     public void RemoveZone(string id) => MutateWithUndo(e => e.RemoveZone(id));
 
+    public void RemoveZones(IEnumerable<string> ids) => MutateWithUndo(e =>
+    {
+        foreach (var id in ids) e.RemoveZone(id);
+    });
+
+    public void UpdateZones(IEnumerable<string> ids, Action<Zone> apply) => MutateWithUndo(e =>
+    {
+        foreach (var id in ids) e.UpdateZone(id, apply);
+    });
+
     public void UpdateZone(string id, Action<Zone> apply) => MutateWithUndo(e => e.UpdateZone(id, apply));
 
     /// <summary>Reassigns ZIndex for every zone so the render order matches <paramref name="orderedIds"/>, which
@@ -263,6 +308,11 @@ public sealed class SonolumeSession : IDisposable
 
     public void RemoveGroup(string id) => MutateWithUndo(e => e.RemoveGroup(id));
 
+    public void RemoveGroups(IEnumerable<string> ids) => MutateWithUndo(e =>
+    {
+        foreach (var id in ids) e.RemoveGroup(id);
+    });
+
     public void UpdateGroup(string id, Action<Group> apply) => MutateWithUndo(e => e.UpdateGroup(id, apply));
 
     public void RenameProject(string name) => MutateWithUndo(e => e.RenameProject(name));
@@ -274,9 +324,11 @@ public sealed class SonolumeSession : IDisposable
     /// learned yet (the effect picker's selection is then just remembered until a Key mapping exists) or
     /// if every matching mapping already has this EffectId and is already Gate, so the effect picker can call this
     /// unconditionally on every open without spamming undo history.</summary>
-    public void SetEffect(TargetRef target, string effectId)
+    public void SetEffect(TargetRef target, string effectId) => SetEffects([target], effectId);
+
+    public void SetEffects(IReadOnlyCollection<TargetRef> targets, string effectId)
     {
-        var matching = GetProjectCopy().Mappings.Where(m => m.Target == target && m.Mode is MappingMode.Trigger or MappingMode.Gate).ToList();
+        var matching = GetProjectCopy().Mappings.Where(m => targets.Contains(m.Target) && m.Mode is MappingMode.Trigger or MappingMode.Gate).ToList();
         if (matching.Count == 0) return;
         if (matching.All(m => m.EffectId == effectId && m.Mode == MappingMode.Gate)) return;
 
@@ -284,7 +336,7 @@ public sealed class SonolumeSession : IDisposable
         {
             foreach (var m in e.Project.Mappings)
             {
-                if (m.Target != target || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
+                if (!targets.Contains(m.Target) || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
                 m.EffectId = effectId;
                 m.Mode = MappingMode.Gate;
             }
@@ -295,9 +347,11 @@ public sealed class SonolumeSession : IDisposable
     /// <see cref="SourceAddress.Any"/> for "any channel" (the default until the user picks one), or a specific
     /// 0-based channel. Trigger/Gate only, same filter as <see cref="SetEffect"/>; no-op if there's no Key mapping
     /// yet or every match already has this channel.</summary>
-    public void SetKeyChannel(TargetRef target, int channel)
+    public void SetKeyChannel(TargetRef target, int channel) => SetKeyChannels([target], channel);
+
+    public void SetKeyChannels(IReadOnlyCollection<TargetRef> targets, int channel)
     {
-        var matching = GetProjectCopy().Mappings.Where(m => m.Target == target && m.Mode is MappingMode.Trigger or MappingMode.Gate).ToList();
+        var matching = GetProjectCopy().Mappings.Where(m => targets.Contains(m.Target) && m.Mode is MappingMode.Trigger or MappingMode.Gate).ToList();
         if (matching.Count == 0) return;
         if (matching.All(m => m.Source.Channel == channel)) return;
 
@@ -305,7 +359,7 @@ public sealed class SonolumeSession : IDisposable
         {
             foreach (var m in e.Project.Mappings)
             {
-                if (m.Target != target || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
+                if (!targets.Contains(m.Target) || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
                 m.Source = m.Source with { Channel = channel };
             }
         });

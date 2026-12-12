@@ -96,6 +96,21 @@ public sealed class PreviewControl : FrameworkElement
         }
     }
 
+    private IReadOnlyCollection<string> selectedZoneIds = [];
+
+    /// <summary>All zones to outline as selected (a multi-selection); <see cref="SelectedZoneId"/> alone gets the
+    /// resize handles.</summary>
+    public IReadOnlyCollection<string> SelectedZoneIds
+    {
+        get => selectedZoneIds;
+        set
+        {
+            if (selectedZoneIds.Count == value.Count && selectedZoneIds.All(value.Contains)) return;
+            selectedZoneIds = value;
+            InvalidateVisual();
+        }
+    }
+
     /// <summary>Raised when the user clicks a zone that wasn't already selected.</summary>
     public event Action<string?>? ZoneClicked;
 
@@ -149,7 +164,7 @@ public sealed class PreviewControl : FrameworkElement
                 }
             }
 
-            bool isSelected = editable && zone.Id == selectedZoneId;
+            bool isSelected = editable && (zone.Id == selectedZoneId || selectedZoneIds.Contains(zone.Id));
             dc.DrawRoundedRectangle(null, isSelected ? SelectedPen : OutlinePen, rect, ZoneCornerRadius, ZoneCornerRadius);
 
             if (ShowLabels)

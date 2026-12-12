@@ -135,10 +135,10 @@ public sealed class Compositor
 
     public int ZoneCount => zones.Length;
 
-    /// <summary>When set, that zone idles as a slow brightness pulse of its own color instead of its normal idle
-    /// look (dark for event-driven zones), so the physical LEDs show which zone is selected for editing. Zones with
+    /// <summary>When set, those zones idle as a slow brightness pulse of their own color instead of their normal idle
+    /// look (dark for event-driven zones), so the physical LEDs show which zones are selected for editing. Zones with
     /// a running effect are left alone so triggered effects still read correctly.</summary>
-    public string? BreathingZoneId { get; set; }
+    public IReadOnlySet<string>? BreathingZoneIds { get; set; }
 
     internal IReadOnlyList<ZoneRuntime> Zones => zones;
 
@@ -220,7 +220,7 @@ public sealed class Compositor
 
             if (z.Effects.Count == 0)
             {
-                if (BreathingZoneId is not null && z.Zone.Id == BreathingZoneId) cells.Fill(p.ZoneColor.Scale(breathLevel));
+                if (BreathingZoneIds is not null && BreathingZoneIds.Contains(z.Zone.Id)) cells.Fill(p.ZoneColor.Scale(breathLevel));
                 else RenderIdle(z, cells, p);
             }
             else

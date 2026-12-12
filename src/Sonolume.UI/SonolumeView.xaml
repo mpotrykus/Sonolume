@@ -98,7 +98,7 @@
 
         <Grid Grid.Row="1" Margin="0,20,0,0">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="240" MinWidth="180" MaxWidth="400" />
+                <ColumnDefinition Width="320" MinWidth="310" MaxWidth="500" />
                 <ColumnDefinition Width="16" />
                 <ColumnDefinition Width="*" MinWidth="360" />
                 <ColumnDefinition Width="16" />
@@ -107,21 +107,32 @@
 
             <!-- Left column: zones/groups list -->
             <Border x:Name="LeftPanelBorder" Grid.Column="0" Style="{StaticResource PanelBorderStyle}">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="16">
-                        <TextBox x:Name="ProjectNameBox" Margin="0,0,0,20"
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="90" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" MinHeight="90" />
+                    </Grid.RowDefinitions>
+                        <TextBox x:Name="ProjectNameBox" Grid.Row="0" Margin="0,0,0,20"
                                  LostFocus="ProjectNameBox_Commit" KeyDown="ProjectNameBox_KeyDown" />
-
-                        <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                    <DockPanel Grid.Row="1" LastChildFill="True">
+                        <DockPanel LastChildFill="True" DockPanel.Dock="Top" Margin="0,0,0,6">
                             <TextBlock Text="Zones" Style="{StaticResource SectionHeaderTextStyle}" VerticalAlignment="Center" />
                             <Button x:Name="AutoAssignButton" Content="&#xE8AB;" Margin="8,0,0,0" HorizontalAlignment="Left" Style="{StaticResource IconButtonStyle}" Click="AutoAssign_Click"
                                     ToolTip="Auto-assign keys: give every zone, then every group, its own octave in list order" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" DockPanel.Dock="Right">
+                                <StackPanel x:Name="MoveZoneButtons" Orientation="Horizontal" IsEnabled="False">
+                                <Button Content="&#xE74A;" Style="{StaticResource IconButtonStyle}" Click="MoveZoneTop_Click" ToolTip="Move to top (Ctrl+Shift+Up)" />
+                                <Button Content="&#xE70E;" Margin="2,0,0,0" Style="{StaticResource IconButtonStyle}" Click="MoveZoneUp_Click" ToolTip="Move up (Ctrl+Up)" />
+                                <Button Content="&#xE70D;" Margin="2,0,0,0" Style="{StaticResource IconButtonStyle}" Click="MoveZoneDown_Click" ToolTip="Move down (Ctrl+Down)" />
+                                <Button Content="&#xE74B;" Margin="2,0,8,0" Style="{StaticResource IconButtonStyle}" Click="MoveZoneBottom_Click" ToolTip="Move to bottom (Ctrl+Shift+Down)" />
+                                </StackPanel>
                                 <Button Content="&#xE710;" Style="{StaticResource IconButtonStyle}" Click="AddZone_Click" ToolTip="Add zone" />
                                 <Button x:Name="RemoveZoneButton" Content="&#xE738;" Margin="6,0,0,0" Style="{StaticResource IconButtonStyle}" Click="RemoveZone_Click" ToolTip="Remove zone" IsEnabled="False" />
                             </StackPanel>
                         </DockPanel>
-                        <ListBox x:Name="ZoneList" MaxHeight="240" Margin="0,0,0,20" SelectionChanged="ZoneList_SelectionChanged"
+                        <ListBox x:Name="ZoneList" SelectionMode="Extended" MouseDoubleClick="ZoneList_MouseDoubleClick" SelectionChanged="ZoneList_SelectionChanged"
                                  AllowDrop="True" PreviewMouseLeftButtonDown="ZoneList_PreviewMouseLeftButtonDown" PreviewMouseMove="ZoneList_PreviewMouseMove"
                                  DragOver="ZoneList_DragOver" Drop="ZoneList_Drop">
                             <ListBox.ItemTemplate>
@@ -135,22 +146,55 @@
                                         <TextBlock Grid.Column="0" Text="&#xE700;" FontFamily="{StaticResource IconFontFamily}" FontSize="12"
                                                    Foreground="{StaticResource MutedForegroundBrush}" Margin="0,0,8,0"
                                                    VerticalAlignment="Center" Cursor="SizeAll" ToolTip="Drag to reorder" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <Grid Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBox Text="{Binding Name, Mode=OneWay}" Padding="2,1" MinHeight="0"
+                                                     Loaded="RenameBox_Loaded" PreviewKeyDown="RenameBox_PreviewKeyDown" LostFocus="RenameBox_LostFocus">
+                                                <TextBox.Style>
+                                                    <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBox.Style>
+                                            </TextBox>
+                                        </Grid>
                                         <TextBlock Grid.Column="2" Text="{Binding KeyLabel}" Foreground="{StaticResource KeyLabelBrush}"
                                                    Margin="8,0,0,0" VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-
-                        <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                    </DockPanel>
+                    <GridSplitter Grid.Row="2" Height="12" Style="{StaticResource RowSplitterStyle}" />
+                    <DockPanel Grid.Row="3" LastChildFill="True">
+                        <DockPanel LastChildFill="True" DockPanel.Dock="Top" Margin="0,0,0,6">
                             <TextBlock Text="Groups" Style="{StaticResource SectionHeaderTextStyle}" VerticalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" DockPanel.Dock="Right">
+                                <StackPanel x:Name="MoveGroupButtons" Orientation="Horizontal" IsEnabled="False">
+                                <Button Content="&#xE74A;" Style="{StaticResource IconButtonStyle}" Click="MoveGroupTop_Click" ToolTip="Move to top (Ctrl+Shift+Up)" />
+                                <Button Content="&#xE70E;" Margin="2,0,0,0" Style="{StaticResource IconButtonStyle}" Click="MoveGroupUp_Click" ToolTip="Move up (Ctrl+Up)" />
+                                <Button Content="&#xE70D;" Margin="2,0,0,0" Style="{StaticResource IconButtonStyle}" Click="MoveGroupDown_Click" ToolTip="Move down (Ctrl+Down)" />
+                                <Button Content="&#xE74B;" Margin="2,0,8,0" Style="{StaticResource IconButtonStyle}" Click="MoveGroupBottom_Click" ToolTip="Move to bottom (Ctrl+Shift+Down)" />
+                                </StackPanel>
                                 <Button Content="&#xE710;" Style="{StaticResource IconButtonStyle}" Click="AddGroup_Click" ToolTip="Add group" />
                                 <Button x:Name="RemoveGroupButton" Content="&#xE738;" Margin="6,0,0,0" Style="{StaticResource IconButtonStyle}" Click="RemoveGroup_Click" ToolTip="Remove group" IsEnabled="False" />
                             </StackPanel>
                         </DockPanel>
-                        <ListBox x:Name="GroupList" MaxHeight="240" SelectionChanged="GroupList_SelectionChanged"
+                        <ListBox x:Name="GroupList" SelectionMode="Extended" MouseDoubleClick="GroupList_MouseDoubleClick" SelectionChanged="GroupList_SelectionChanged"
                                  AllowDrop="True" PreviewMouseLeftButtonDown="GroupList_PreviewMouseLeftButtonDown" PreviewMouseMove="GroupList_PreviewMouseMove"
                                  DragOver="GroupList_DragOver" Drop="GroupList_Drop">
                             <ListBox.ItemTemplate>
@@ -164,15 +208,40 @@
                                         <TextBlock Grid.Column="0" Text="&#xE700;" FontFamily="{StaticResource IconFontFamily}" FontSize="12"
                                                    Foreground="{StaticResource MutedForegroundBrush}" Margin="0,0,8,0"
                                                    VerticalAlignment="Center" Cursor="SizeAll" ToolTip="Drag to reorder" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <Grid Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBox Text="{Binding Name, Mode=OneWay}" Padding="2,1" MinHeight="0"
+                                                     Loaded="RenameBox_Loaded" PreviewKeyDown="RenameBox_PreviewKeyDown" LostFocus="RenameBox_LostFocus">
+                                                <TextBox.Style>
+                                                    <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBox.Style>
+                                            </TextBox>
+                                        </Grid>
                                         <TextBlock Grid.Column="2" Text="{Binding KeyLabel}" Foreground="{StaticResource KeyLabelBrush}"
                                                    Margin="8,0,0,0" VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-                    </StackPanel>
-                </ScrollViewer>
+                    </DockPanel>
+                </Grid>
             </Border>
 
             <GridSplitter Grid.Column="1" Style="{StaticResource ColumnSplitterStyle}" />
@@ -206,7 +275,13 @@
                             </Grid.ColumnDefinitions>
                             <Button x:Name="OctaveDownButton" Grid.Column="0" Content="&#x25C0; Octave" Padding="10,2" Click="OctaveDown_Click" ToolTip="Shift keyboard down an octave" />
                             <TextBlock x:Name="KeyboardRangeText" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource CaptionTextStyle}" />
-                            <ComboBox x:Name="KeyboardChannelCombo" Grid.Column="2" Margin="0,0,8,0" MinWidth="72" ToolTip="MIDI channel the on-screen keyboard sends on" />
+                            <ComboBox x:Name="KeyboardChannelCombo" Grid.Column="2" Margin="0,0,8,0" MinWidth="72" ToolTip="MIDI channel the on-screen keyboard sends on">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
                             <Button x:Name="OctaveUpButton" Grid.Column="3" Content="Octave &#x25B6;" Padding="10,2" Click="OctaveUp_Click" ToolTip="Shift keyboard up an octave" />
                         </Grid>
                     </StackPanel>
@@ -298,6 +373,30 @@
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
+
+                        <DockPanel x:Name="MultiGroupsPanel" Visibility="Collapsed" Margin="0,0,0,8">
+                            <TextBlock Text="Groups" Width="72" Style="{StaticResource FieldLabelTextStyle}" />
+                            <Border Background="{StaticResource InputBackgroundBrush}" BorderBrush="{StaticResource InputBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="6,4" MinHeight="32"
+                                    ToolTip="Groups every selected zone is in. Add puts them all in a group; x takes them all out.">
+                                <DockPanel>
+                                    <Button x:Name="AddMultiGroupButton" DockPanel.Dock="Right" Content="&#xE710;" Style="{StaticResource IconButtonStyle}" Width="22" Height="22" Margin="6,0,0,0"
+                                            VerticalAlignment="Center" Click="AddMultiGroup_Click" ToolTip="Put all selected zones in a group" />
+                                    <WrapPanel x:Name="MultiGroupsPills" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Border>
+                        </DockPanel>
+
+                        <DockPanel x:Name="MultiKeyPanel" Visibility="Collapsed" Margin="0,0,0,16">
+                            <TextBlock Text="Channel" Width="72" Style="{StaticResource FieldLabelTextStyle}" />
+                            <ComboBox x:Name="MultiChannelCombo" HorizontalAlignment="Right" SelectionChanged="MultiChannelCombo_SelectionChanged"
+                                      ToolTip="Key channel for every selected item (blank = they differ)">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </DockPanel>
 
                         <Border x:Name="ZoneGeometryBorder" Visibility="Collapsed" Style="{StaticResource GroupBorderStyle}" Margin="0,12,0,0" Padding="12">
                             <StackPanel>
