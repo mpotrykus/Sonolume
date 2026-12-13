@@ -47,6 +47,14 @@ public sealed class PreviewControl : FrameworkElement
     private RectF? liveDragRect;
     private float? liveDragRotation;
 
+    private const double MarqueeThreshold = 3;
+    private static readonly Pen MarqueePen = MakePen(Color.FromArgb(200, 108, 108, 245), 1);
+    private static readonly Brush MarqueeBrush = MakeBrush(Color.FromArgb(36, 108, 108, 245));
+    private bool marqueeActive;
+    private bool marqueeMoved;
+    private Point marqueeStart;
+    private Point marqueeCurrent;
+
     public PreviewControl()
     {
         Focusable = true;
@@ -111,8 +119,13 @@ public sealed class PreviewControl : FrameworkElement
         }
     }
 
-    /// <summary>Raised when the user clicks a zone that wasn't already selected.</summary>
-    public event Action<string?>? ZoneClicked;
+    /// <summary>Raised when the user clicks a zone that wasn't already selected, or any zone / empty space with
+    /// Ctrl or Shift held (null id = empty space), along with the modifiers held.</summary>
+    public event Action<string?, ModifierKeys>? ZoneClicked;
+
+    /// <summary>Raised when a marquee drag on empty space ends: every zone it touches, and whether Ctrl/Shift
+    /// asked to add them to the current selection instead of replacing it.</summary>
+    public event Action<IReadOnlyList<string>, bool>? ZonesMarqueeSelected;
 
     /// <summary>Raised once, with the final normalized rect, when a move or resize drag ends.</summary>
     public event Action<string, RectF>? ZoneRectCommitted;
@@ -209,6 +222,32 @@ public sealed class PreviewControl : FrameworkElement
                 if (rotated) dc.Pop();
             }
         }
+
+        if (marqueeActive && marqueeMoved)
+            dc.DrawRectangle(MarqueeBrush, MarqueePen, MarqueeRect());
+    }
+
+    private Rect MarqueeRect()
+    {
+        double x1 = Math.Clamp(marqueeStart.X, 0, ActualWidth), y1 = Math.Clamp(marqueeStart.Y, 0, ActualHeight);
+        double x2 = Math.Clamp(marqueeCurrent.X, 0, ActualWidth), y2 = Math.Clamp(marqueeCurrent.Y, 0, ActualHeight);
+        return new Rect(new Point(x1, y1), new Point(x2, y2));
+    }
+
+    private List<string> ZonesInRect(Rect marquee)
+    {
+        var ids = new List<string>();
+        if (snapshot is null) return ids;
+        foreach (var z in snapshot.Zones.OrderBy(z => z.ZIndex))
+        {
+            var r = ToScreenRect(z.Rect);
+            var center = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
+            Point[] corners = [r.TopLeft, r.TopRight, r.BottomRight, r.BottomLeft];
+            if (z.Rotation % 360f != 0f) corners = corners.Select(c => RotateAround(c, center, z.Rotation)).ToArray();
+            var bounds = new Rect(new Point(corners.Min(c => c.X), corners.Min(c => c.Y)), new Point(corners.Max(c => c.X), corners.Max(c => c.Y)));
+            if (bounds.IntersectsWith(marquee)) ids.Add(z.Id);
+        }
+        return ids;
     }
 
     private Rect ScreenRectFor(ZoneSnapshot zone, double w, double h)
@@ -307,13 +346,25 @@ public sealed class PreviewControl : FrameworkElement
             var screenRect = ToScreenRect(z.Rect);
             if (screenRect.Contains(ToLocal(pos, screenRect, z.Rotation))) { hit = z; break; }
         }
+        var mods = Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift);
         if (hit is null)
         {
-            if (selectedZoneId is not null) ZoneClicked?.Invoke(null);
+            marqueeActive = true;
+            marqueeMoved = false;
+            marqueeStart = marqueeCurrent = pos;
+            CaptureMouse();
+            e.Handled = true;
             return;
         }
 
-        if (hit.Id != selectedZoneId) ZoneClicked?.Invoke(hit.Id);
+        if (mods != ModifierKeys.None)
+        {
+            ZoneClicked?.Invoke(hit.Id, mods);
+            e.Handled = true;
+            return;
+        }
+
+        if (hit.Id != selectedZoneId) ZoneClicked?.Invoke(hit.Id, ModifierKeys.None);
         // Move drags work in plain screen space, not the zone's local frame: Rect.X/Y live in the same
         // canvas-space coordinates regardless of rotation, so translating them needs no counter-rotation
         // (unlike a resize handle, which sits on the zone's rotated edge and must be read in its local frame).
@@ -326,6 +377,14 @@ public sealed class PreviewControl : FrameworkElement
     {
         base.OnMouseMove(e);
         if (!editable) return;
+
+        if (marqueeActive)
+        {
+            marqueeCurrent = e.GetPosition(this);
+            if (!marqueeMoved && (marqueeCurrent - marqueeStart).Length >= MarqueeThreshold) marqueeMoved = true;
+            if (marqueeMoved) InvalidateVisual();
+            return;
+        }
 
         if (dragMode == DragMode.None)
         {
@@ -489,6 +548,17 @@ public sealed class PreviewControl : FrameworkElement
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
+        if (marqueeActive)
+        {
+            marqueeActive = false;
+            ReleaseMouseCapture();
+            var mods = Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift);
+            if (marqueeMoved) ZonesMarqueeSelected?.Invoke(ZonesInRect(MarqueeRect()), mods != ModifierKeys.None);
+            else if (mods == ModifierKeys.None && selectedZoneId is not null) ZoneClicked?.Invoke(null, ModifierKeys.None);
+            marqueeMoved = false;
+            InvalidateVisual();
+            return;
+        }
         if (dragMode == DragMode.None || draggingZoneId is null) return;
 
         string id = draggingZoneId;

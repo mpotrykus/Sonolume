@@ -159,7 +159,8 @@ public partial class SonolumeView : UserControl
         GroupKeyOctaveCombo.ItemsSource = KeyOctaveOptions;
 
         Preview.Editable = true;
-        Preview.ZoneClicked += id => session.SelectedZoneId = id;
+        Preview.ZoneClicked += Preview_ZoneClicked;
+        Preview.ZonesMarqueeSelected += Preview_ZonesMarqueeSelected;
         Preview.ZoneRectCommitted += CommitZoneRect;
         Preview.ZoneRotationCommitted += CommitZoneRotation;
 
@@ -239,7 +240,16 @@ public partial class SonolumeView : UserControl
         var selectedZoneIds = currentKind == SelectionKind.Zone ? SelectedIds() : [];
         session.SelectedZoneIds = selectedZoneIds;
         Preview.SelectedZoneId = session.SelectedZoneId;
-        Preview.SelectedZoneIds = selectedZoneIds;
+        if (currentKind == SelectionKind.Group)
+        {
+            var groupIds = SelectedIds().ToHashSet();
+            Preview.SelectedZoneIds = projectSnapshot?.Zones
+                .Where(z => z.GroupIds.Any(groupIds.Contains)).Select(z => z.Id).ToList() ?? [];
+        }
+        else
+        {
+            Preview.SelectedZoneIds = selectedZoneIds;
+        }
         session.SyncBreathing();
 
         if (snapshot is not null)
@@ -981,6 +991,62 @@ public partial class SonolumeView : UserControl
         currentKind = SelectionKind.Group;
         currentId = primary.Id;
         if (projectSnapshot?.FindGroup(primary.Id) is { } group) LoadGroupPanel(group, projectSnapshot);
+        UpdateRemoveButtonsEnabled();
+    }
+
+    private string? canvasAnchorId;
+
+    private void Preview_ZoneClicked(string? id, ModifierKeys mods)
+    {
+        var visible = Preview.SelectedZoneIds;
+        if (id is not null && mods.HasFlag(ModifierKeys.Control))
+        {
+            var ids = visible.ToList();
+            bool added = !ids.Remove(id);
+            if (added) ids.Add(id);
+            canvasAnchorId = id;
+            SelectZones(ids, added ? id : null);
+        }
+        else if (id is not null && mods.HasFlag(ModifierKeys.Shift))
+        {
+            var order = (ZoneList.ItemsSource as IEnumerable<ZoneRow>)?.Select(r => r.Id).ToList() ?? [];
+            string anchor = canvasAnchorId is not null && visible.Contains(canvasAnchorId) ? canvasAnchorId
+                : currentKind == SelectionKind.Zone && currentId is not null ? currentId : id;
+            int a = order.IndexOf(anchor), b = order.IndexOf(id);
+            if (a < 0 || b < 0) SelectZones([id], id);
+            else SelectZones(order.Skip(Math.Min(a, b)).Take(Math.Abs(a - b) + 1).ToList(), id);
+        }
+        else
+        {
+            canvasAnchorId = id;
+            session.SelectedZoneId = id;
+        }
+    }
+
+    private void Preview_ZonesMarqueeSelected(IReadOnlyList<string> hits, bool additive)
+    {
+        var ids = additive ? Preview.SelectedZoneIds.Union(hits).ToList() : hits.ToList();
+        canvasAnchorId = ids.Count > 0 ? ids[^1] : null;
+        SelectZones(ids, canvasAnchorId);
+    }
+
+    private void SelectZones(IReadOnlyCollection<string> ids, string? primaryId)
+    {
+        var rows = (ZoneList.ItemsSource as IEnumerable<ZoneRow>)?.Where(r => ids.Contains(r.Id)).ToList() ?? [];
+        isRefreshingLists = true;
+        ZoneList.SelectedItems.Clear();
+        foreach (var row in rows) ZoneList.SelectedItems.Add(row);
+        GroupList.SelectedItems.Clear();
+        isRefreshingLists = false;
+        if (rows.Count == 0)
+        {
+            ClearSelection();
+            return;
+        }
+        var primary = rows.FirstOrDefault(r => r.Id == primaryId) ?? rows[^1];
+        currentKind = SelectionKind.Zone;
+        currentId = primary.Id;
+        if (projectSnapshot?.FindZone(primary.Id) is { } zone) LoadZonePanel(zone, projectSnapshot);
         UpdateRemoveButtonsEnabled();
     }
 
