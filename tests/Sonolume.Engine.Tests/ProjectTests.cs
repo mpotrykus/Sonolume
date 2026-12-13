@@ -129,28 +129,26 @@ public class ProjectTests
     [InlineData("kick")]
     [InlineData("snare")]
     [InlineData("hihat")]
-    public void CreateDefault_ZoneKeyChannel_MatchesItsOctave(string zoneId)
+    public void CreateDefault_ZoneKey_IsOnItsNoteOnTheKeyChannel(string zoneId)
     {
         var project = Project.CreateDefault();
         var target = TargetRef.Zone(zoneId);
 
         var key = project.Mappings.Single(m => m.Target == target && m.Mode is MappingMode.Trigger or MappingMode.Gate);
-        var octaveChannel = DefaultMacros.EffectTypeSourceOf(project, target)!.Value.Channel;
+        var note = DefaultMacros.EffectTypeSourceOf(project, target)!.Value.Number;
 
-        Assert.NotEqual(SourceAddress.Any, key.Source.Channel);
-        Assert.Equal(octaveChannel, key.Source.Channel);
+        Assert.Equal(SourceAddress.Note(note, DefaultMacros.KeyChannel), key.Source);
     }
 
     [Fact]
-    public void CreateDefault_DrumsGroupKeyChannel_MatchesItsOctave()
+    public void CreateDefault_DrumsGroupKey_IsOnItsNoteOnTheKeyChannel()
     {
         var project = Project.CreateDefault();
         var target = TargetRef.Group("drums");
 
         var key = project.Mappings.Single(m => m.Target == target && m.Mode is MappingMode.Trigger or MappingMode.Gate);
-        var octaveChannel = DefaultMacros.EffectTypeSourceOf(project, target)!.Value.Channel;
+        var note = DefaultMacros.EffectTypeSourceOf(project, target)!.Value.Number;
 
-        Assert.NotEqual(SourceAddress.Any, key.Source.Channel);
-        Assert.Equal(octaveChannel, key.Source.Channel);
+        Assert.Equal(SourceAddress.Note(note, DefaultMacros.KeyChannel), key.Source);
     }
 }

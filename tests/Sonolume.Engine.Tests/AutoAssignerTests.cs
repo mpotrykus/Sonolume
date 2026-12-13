@@ -27,49 +27,45 @@ public class AutoAssignerTests
         return p;
     }
 
-    private static (int Channel, int Octave) SlotOf(Project p, TargetRef t)
-    {
-        var s = DefaultMacros.EffectTypeSourceOf(p, t)!.Value;
-        return (s.Channel, s.Number / 12);
-    }
+    private static int NoteOf(Project p, TargetRef t) => DefaultMacros.EffectTypeSourceOf(p, t)!.Value.Number;
 
     [Fact]
-    public void EachTopLevelGroupGetsItsOwnChannel_ParentFirstThenSubGroupsThenZones()
+    public void NotesFollowTheHierarchy_ParentFirstThenSubGroupsThenZones_ClustersContiguous()
     {
         var p = DeskProject();
         AutoAssigner.Run(p, AutoAssignMode.KeepKeys);
 
-        Assert.Equal((0, 0), SlotOf(p, TargetRef.Group("desk")));
-        Assert.Equal((0, 1), SlotOf(p, TargetRef.Group("top")));
-        Assert.Equal((0, 2), SlotOf(p, TargetRef.Zone("b")));
-        Assert.Equal((0, 3), SlotOf(p, TargetRef.Zone("t-left")));
-        Assert.Equal((0, 4), SlotOf(p, TargetRef.Zone("t-right")));
-        Assert.Equal((1, 0), SlotOf(p, TargetRef.Group("spk")));
-        Assert.Equal((1, 1), SlotOf(p, TargetRef.Zone("s")));
+        Assert.Equal(0, NoteOf(p, TargetRef.Group("desk")));
+        Assert.Equal(1, NoteOf(p, TargetRef.Group("top")));
+        Assert.Equal(2, NoteOf(p, TargetRef.Zone("b")));
+        Assert.Equal(3, NoteOf(p, TargetRef.Zone("t-left")));
+        Assert.Equal(4, NoteOf(p, TargetRef.Zone("t-right")));
+        Assert.Equal(5, NoteOf(p, TargetRef.Group("spk")));
+        Assert.Equal(6, NoteOf(p, TargetRef.Zone("s")));
     }
 
     [Fact]
-    public void KeepsAnExistingKeyOnAFreeOctaveRootAndMovesTheMacrosToIt()
+    public void KeepsAnExistingKeyNoteAndMovesTheMacrosToIt()
     {
         var p = DeskProject();
         p.Mappings.Add(Key("k", TargetRef.Zone("b"), 72, 5));
         AutoAssigner.Run(p, AutoAssignMode.KeepKeys);
 
-        Assert.Equal((5, 6), SlotOf(p, TargetRef.Zone("b")));
+        Assert.Equal(72, NoteOf(p, TargetRef.Zone("b")));
         var key = p.Mappings.Single(m => m.Id == "k");
-        Assert.Equal(SourceAddress.Note(72, 5), key.Source);
+        Assert.Equal(SourceAddress.Note(72, DefaultMacros.KeyChannel), key.Source);
     }
 
     [Fact]
-    public void TwoKeysClaimingTheSameOctave_FirstKeepsItAndTheOtherIsMoved()
+    public void TwoKeysClaimingTheSameNote_FirstKeepsItAndTheOtherIsMoved()
     {
         var p = DeskProject();
-        p.Mappings.Add(Key("k1", TargetRef.Zone("t-left"), 24, 3));
-        p.Mappings.Add(Key("k2", TargetRef.Zone("t-right"), 24, 3));
+        p.Mappings.Add(Key("k1", TargetRef.Zone("t-left"), 24, 0));
+        p.Mappings.Add(Key("k2", TargetRef.Zone("t-right"), 24, 0));
         var report = AutoAssigner.Run(p, AutoAssignMode.KeepKeys);
 
-        Assert.Equal((3, 2), SlotOf(p, TargetRef.Zone("t-left")));
-        Assert.NotEqual((3, 2), SlotOf(p, TargetRef.Zone("t-right")));
+        Assert.Equal(24, NoteOf(p, TargetRef.Zone("t-left")));
+        Assert.NotEqual(24, NoteOf(p, TargetRef.Zone("t-right")));
         Assert.NotEmpty(report.Notes);
     }
 
@@ -80,25 +76,23 @@ public class AutoAssignerTests
         p.Mappings.Add(Key("k", TargetRef.Zone("s"), 36, SourceAddress.Any));
         var report = AutoAssigner.Run(p, AutoAssignMode.KeepKeys);
 
-        Assert.NotEqual(SourceAddress.Any, p.Mappings.Single(m => m.Id == "k").Source.Channel);
+        Assert.Equal(DefaultMacros.KeyChannel, p.Mappings.Single(m => m.Id == "k").Source.Channel);
         Assert.Contains(report.Notes, n => n.Contains("any-channel"));
     }
 
     [Fact]
-    public void EveryTargetEndsUpOnItsOwnOctave_WithItsKeyOnTheRoot()
+    public void EveryTargetEndsUpOnItsOwnNote_WithItsKeyOnTheKeyChannel()
     {
         var p = DeskProject();
         p.Mappings.Add(Key("k", TargetRef.Zone("b"), 7, 2));
         AutoAssigner.Run(p, AutoAssignMode.KeepKeys);
 
         var targets = p.Zones.Select(z => TargetRef.Zone(z.Id)).Concat(p.Groups.Select(g => TargetRef.Group(g.Id))).ToList();
-        Assert.Equal(targets.Count, targets.Select(t => SlotOf(p, t)).Distinct().Count());
+        Assert.Equal(targets.Count, targets.Select(t => NoteOf(p, t)).Distinct().Count());
         foreach (var t in targets)
         {
-            var type = DefaultMacros.EffectTypeSourceOf(p, t)!.Value;
             var key = p.Mappings.Single(m => m.Target == t && m.Mode == MappingMode.Gate);
-            Assert.Equal(type.Channel, key.Source.Channel);
-            Assert.Equal(type.Number - 1, key.Source.Number);
+            Assert.Equal(SourceAddress.Note(NoteOf(p, t), DefaultMacros.KeyChannel), key.Source);
         }
     }
 
@@ -140,8 +134,8 @@ public class AutoAssignerTests
         p.Mappings.Add(Key("k", TargetRef.Zone("b"), 72, 5));
         AutoAssigner.Run(p, AutoAssignMode.Relayout);
 
-        Assert.Equal((0, 2), SlotOf(p, TargetRef.Zone("b")));
-        Assert.Equal(SourceAddress.Note(24, 0), p.Mappings.Single(m => m.Id == "k").Source);
+        Assert.Equal(2, NoteOf(p, TargetRef.Zone("b")));
+        Assert.Equal(SourceAddress.Note(2, DefaultMacros.KeyChannel), p.Mappings.Single(m => m.Id == "k").Source);
     }
 
     [Fact]
@@ -149,6 +143,6 @@ public class AutoAssignerTests
     {
         var p = DeskProject();
         AutoAssigner.Run(p, AutoAssignMode.Repack);
-        Assert.Equal((0, 0), SlotOf(p, TargetRef.Zone("t-right")));
+        Assert.Equal(0, NoteOf(p, TargetRef.Zone("t-right")));
     }
 }

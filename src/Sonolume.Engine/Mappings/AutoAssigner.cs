@@ -9,9 +9,9 @@ namespace Sonolume.Engine.Mappings;
 
 public enum AutoAssignMode
 {
-    /// <summary>Hierarchy layout, but any Key already on a free octave root stays put and the macros move to it.</summary>
+    /// <summary>Hierarchy layout, but any Key already on a free note stays put and the macros move to it.</summary>
     KeepKeys,
-    /// <summary>Hierarchy layout from scratch; every Key moves onto its target's new octave.</summary>
+    /// <summary>Hierarchy layout from scratch; every Key moves onto its target's new note.</summary>
     Relayout,
     /// <summary>Flat: every zone (topmost first), then every group, in list order. See <see cref="DefaultMacros.AssignInOrder"/>.</summary>
     Repack,
@@ -23,16 +23,14 @@ public sealed class AutoAssignReport
 }
 
 /// <summary>Layout-aware auto-assign. Instead of packing targets flat by z-order, it reads the group hierarchy
-/// (a group whose members are a subset of another's is its child), gives each top-level group's cluster its own
-/// MIDI channel(s) - the group first, then its sub-groups, then its zones in left/right/front/back order - and
-/// keeps any Key the user already placed on a free octave root, moving the macros to it instead of the Key to
-/// the macros. See <see cref="Run"/>.</summary>
+/// (a group whose members are a subset of another's is its child) and gives each target one MIDI note - each
+/// top-level group's cluster is contiguous: the group first, then its sub-groups, then its zones in
+/// left/right/front/back order. Every mapping of a target is a fixed channel on that note (see
+/// <see cref="DefaultMacros"/>). Any Key the user already placed on a free note is kept, moving the macros to it
+/// instead of the Key to the macros. See <see cref="Run"/>.</summary>
 public static class AutoAssigner
 {
-    private const int NotesPerOctave = 12;
-    private const int OctavesPerChannel = 128 / NotesPerOctave;
-    private const int ChannelCount = 16;
-    private const int SlotCount = ChannelCount * OctavesPerChannel;
+    private const int NoteCount = 128;
 
     private static readonly Dictionary<string, int> PositionRank = new()
     {
@@ -52,52 +50,41 @@ public static class AutoAssigner
         var clusters = BuildClusters(project);
         var all = clusters.SelectMany(c => c).ToList();
 
-        var slotOf = new Dictionary<TargetRef, int>();
-        var taken = new bool[SlotCount];
+        var noteOf = new Dictionary<TargetRef, int>();
+        var taken = new bool[NoteCount];
 
         foreach (var target in all)
         {
-            if (mode != AutoAssignMode.KeepKeys || PinnedSlot(project, target) is not { } slot) continue;
-            if (taken[slot])
+            if (mode != AutoAssignMode.KeepKeys || PinnedNote(project, target) is not { } pinned) continue;
+            if (taken[pinned])
             {
-                report.Notes.Add($"{NameOf(project, target)}: its Key's octave is already used by another zone/group, so it was moved.");
+                report.Notes.Add($"{NameOf(project, target)}: its Key's note is already used by another zone/group, so it was moved.");
                 continue;
             }
-            taken[slot] = true;
-            slotOf[target] = slot;
+            taken[pinned] = true;
+            noteOf[target] = pinned;
         }
 
         int cursor = 0;
-        foreach (var cluster in clusters)
+        foreach (var target in all)
         {
-            bool aligned = false;
-            foreach (var target in cluster)
+            if (noteOf.ContainsKey(target)) continue;
+            while (cursor < NoteCount && taken[cursor]) cursor++;
+            int note = cursor < NoteCount ? cursor : Array.IndexOf(taken, false);
+            if (note < 0)
             {
-                if (slotOf.ContainsKey(target)) continue;
-                if (!aligned)
-                {
-                    cursor = (cursor + OctavesPerChannel - 1) / OctavesPerChannel * OctavesPerChannel;
-                    aligned = true;
-                }
-                while (cursor < SlotCount && taken[cursor]) cursor++;
-                int slot = cursor < SlotCount ? cursor : Array.IndexOf(taken, false);
-                if (slot < 0)
-                {
-                    slot = SlotCount - 1;
-                    report.Notes.Add($"{NameOf(project, target)}: no free octave left; it shares the last one.");
-                }
-                taken[slot] = true;
-                slotOf[target] = slot;
+                note = NoteCount - 1;
+                report.Notes.Add($"{NameOf(project, target)}: no free note left; it shares the last one.");
             }
+            taken[note] = true;
+            noteOf[target] = note;
         }
 
         project.Mappings.RemoveAll(m => m.Id.StartsWith("macro:", StringComparison.Ordinal));
         foreach (var target in all)
         {
-            int slot = slotOf[target];
-            int channel = slot / OctavesPerChannel;
-            int baseNote = slot % OctavesPerChannel * NotesPerOctave;
-            project.Mappings.AddRange(DefaultMacros.For(target, channel, baseNote));
+            int note = noteOf[target];
+            project.Mappings.AddRange(DefaultMacros.For(target, note));
 
             bool hasKey = false;
             foreach (var m in project.Mappings)
@@ -105,10 +92,10 @@ public static class AutoAssigner
                 if (m.Target != target || m.Id.StartsWith("macro:", StringComparison.Ordinal) || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
                 hasKey = true;
                 if (m.Source.Kind != SourceKind.MidiNote) continue;
-                var root = SourceAddress.Note(baseNote + DefaultMacros.KeyOffset, channel);
+                var key = SourceAddress.Note(note, DefaultMacros.KeyChannel);
                 if (m.Source.Channel == SourceAddress.Any)
-                    report.Notes.Add($"{NameOf(project, target)}: Key {m.Source} was any-channel; pinned to {root}.");
-                m.Source = root;
+                    report.Notes.Add($"{NameOf(project, target)}: Key {m.Source} was any-channel; pinned to {key}.");
+                m.Source = key;
             }
 
             if (!hasKey)
@@ -116,7 +103,7 @@ public static class AutoAssigner
                 project.Mappings.Add(new Mapping
                 {
                     Id = $"key-{Guid.NewGuid():N}",
-                    Source = SourceAddress.Note(baseNote + DefaultMacros.KeyOffset, channel),
+                    Source = SourceAddress.Note(note, DefaultMacros.KeyChannel),
                     Target = target,
                     Param = ParamId.EffectIntensity,
                     Mode = MappingMode.Gate,
@@ -129,21 +116,9 @@ public static class AutoAssigner
         return report;
     }
 
-    /// <summary>The slot a target's existing Key already sits on, if that Key is a plain note on an explicit
-    /// channel and on an octave root - the only kind that can be honoured as-is.</summary>
-    private static int? PinnedSlot(Project project, TargetRef target)
-    {
-        foreach (var m in project.Mappings)
-        {
-            if (m.Target != target || m.Id.StartsWith("macro:", StringComparison.Ordinal)) continue;
-            if (m.Mode is not (MappingMode.Trigger or MappingMode.Gate) || m.Source.Kind != SourceKind.MidiNote) continue;
-            var s = m.Source;
-            if (s.Channel is < 0 or >= ChannelCount) continue;
-            if (s.Number % NotesPerOctave != 0 || s.Number / NotesPerOctave >= OctavesPerChannel) continue;
-            return s.Channel * OctavesPerChannel + s.Number / NotesPerOctave;
-        }
-        return null;
-    }
+    /// <summary>The note a target's existing Key already sits on, if that Key is a plain MIDI note.</summary>
+    private static int? PinnedNote(Project project, TargetRef target) =>
+        DefaultMacros.KeyMappingOf(project.Mappings, target) is { Source.Number: >= 0 and < NoteCount } key ? key.Source.Number : null;
 
     /// <summary>Same-named zones that sit in no group at all (a device SignalRGB reports as several parts, say)
     /// get one group of that name, or join an existing group of that name.</summary>

@@ -91,7 +91,6 @@ public partial class SonolumeView : UserControl
     private TargetRef? liveBlendTarget;
     private bool suppressBlendCombo;
 
-    private bool suppressChannelCombo;
     private bool suppressKeyOctaveCombo;
 
     private sealed record EffectOption(string Id, string Label, string Range);
@@ -137,10 +136,10 @@ public partial class SonolumeView : UserControl
 
     private sealed record KeyOctaveOption(int Note, string Label);
 
-    // Every "C" note MIDI actually has room for: note 0 (C-1) through note 120 (C9, the last multiple of 12 that
-    // still fits in the 0-127 range) - one below the highest root note, C10, would need note 132.
-    private static readonly KeyOctaveOption[] KeyOctaveOptions =
-        Enumerable.Range(0, 11).Select(octave => new KeyOctaveOption(octave * 12, $"C{octave - 1}")).ToArray();
+    // Every MIDI note (0 = C-1 .. 127 = G9): a zone/group owns one note, see DefaultMacros.
+    private static readonly KeyOctaveOption[] KeyOctaveOptions = Enumerable.Range(0, 128)
+        .Select(note => new KeyOctaveOption(note, $"{new[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }[note % 12]}{note / 12 - 1}"))
+        .ToArray();
 
     private Window OwnerWindow => Window.GetWindow(this) ?? throw new InvalidOperationException("SonolumeView is not hosted in a Window.");
 
@@ -466,12 +465,9 @@ public partial class SonolumeView : UserControl
         suppressParamsRefresh = false;
     }
 
-    /// <summary>Keeps a zone/group's "Key" row - the octave combo and the channel combo - in sync with its current
-    /// mapping(s), the same way <see cref="RefreshOpenPanel"/> keeps every other field in sync; both mirror the
-    /// Key mapping's <see cref="SourceAddress"/> directly, the same live-editing pattern as
-    /// <see cref="RefreshBlendKeyControls"/> - each skipped while its own dropdown is open, guarded by
-    /// <see cref="suppressKeyOctaveCombo"/>/<see cref="suppressChannelCombo"/> so pushing the value in doesn't loop
-    /// back through <see cref="KeyOctaveCombo_SelectionChanged"/>/<see cref="ChannelCombo_SelectionChanged"/>.</summary>
+    /// <summary>Keeps a zone/group's "Key" row in sync: the note combo shows (and moves) the target's whole note, the
+    /// channel combo just displays the Key's fixed channel (<see cref="DefaultMacros.KeyChannel"/>) and stays disabled.
+    /// Each is skipped while its dropdown is open and guarded by <see cref="suppressKeyOctaveCombo"/>.</summary>
     private void RefreshKeyControls(TargetRef target, TargetKind kind, Project project, ComboBox octaveCombo, ComboBox channelCombo)
     {
         var keyMapping = project.Mappings.FirstOrDefault(m => m.Enabled && m.Target == target && m.Mode is MappingMode.Trigger or MappingMode.Gate);
@@ -479,42 +475,25 @@ public partial class SonolumeView : UserControl
         if (!octaveCombo.IsDropDownOpen)
         {
             suppressKeyOctaveCombo = true;
-            octaveCombo.SelectedItem = keyMapping is null ? null : ClosestKeyOctaveOption(keyMapping.Source.Number);
+            var note = DefaultMacros.EffectTypeSourceOf(project, target)?.Number;
+            octaveCombo.SelectedItem = note is null ? null : KeyOctaveOptions[note.Value];
             suppressKeyOctaveCombo = false;
-            octaveCombo.IsEnabled = keyMapping is not null;
+            octaveCombo.IsEnabled = note is not null;
         }
 
         if (!channelCombo.IsDropDownOpen)
         {
             int? channel = keyMapping?.Source.Channel;
-            suppressChannelCombo = true;
             channelCombo.SelectedItem = ChannelOptions.FirstOrDefault(o => o.Value == (channel ?? SourceAddress.Any)) ?? ChannelOptions[0];
-            suppressChannelCombo = false;
-            channelCombo.IsEnabled = channel is not null;
+            channelCombo.IsEnabled = false;
         }
     }
-
-    // A pre-existing Key mapping's note is always an exact "C" (see DefaultMacros.KeySourceOf) unless it predates
-    // this convention (an older save learned onto some other note) - fall back to the nearest "C" rather than
-    // leaving the combo with no selection at all.
-    private static KeyOctaveOption ClosestKeyOctaveOption(int note) =>
-        KeyOctaveOptions.FirstOrDefault(o => o.Note == note)
-        ?? KeyOctaveOptions.OrderBy(o => Math.Abs(o.Note - note)).First();
 
     private void KeyOctaveCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (suppressKeyOctaveCombo) return;
         if (CurrentTarget() is not { } target) return;
-        if (sender is ComboBox { SelectedItem: KeyOctaveOption option }) session.SetKeyOctave(target, option.Note);
-    }
-
-    private void MultiChannelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (suppressChannelCombo || currentId is null) return;
-        if (MultiChannelCombo.SelectedItem is not ChannelOption option) return;
-        var kind = currentKind == SelectionKind.Zone ? TargetKind.Zone : TargetKind.Group;
-        session.SetKeyChannels(SelectedIds().Select(id => new TargetRef(kind, id)).ToList(), option.Value);
-        RefreshEditor();
+        if (sender is ComboBox { SelectedItem: KeyOctaveOption option }) session.SetNote(target, option.Note);
     }
 
     private void RefreshMultiChannel(Project project)
@@ -528,17 +507,8 @@ public partial class SonolumeView : UserControl
             .Distinct()
             .ToList();
 
-        suppressChannelCombo = true;
         MultiChannelCombo.SelectedItem = channels.Count == 1 ? ChannelOptions.FirstOrDefault(o => o.Value == channels[0]) : null;
-        suppressChannelCombo = false;
-        MultiChannelCombo.IsEnabled = channels.Count > 0;
-    }
-
-    private void ChannelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (suppressChannelCombo) return;
-        if (CurrentTarget() is not { } target) return;
-        if (sender is ComboBox { SelectedItem: ChannelOption option }) session.SetKeyChannel(target, option.Value);
+        MultiChannelCombo.IsEnabled = false;
     }
 
     private TargetRef? CurrentTarget() => (currentKind, currentId) switch

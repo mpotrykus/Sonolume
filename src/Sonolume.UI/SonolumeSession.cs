@@ -348,46 +348,12 @@ public sealed class SonolumeSession : IDisposable
         });
     }
 
-    /// <summary>Sets the MIDI channel <paramref name="target"/>'s Key mapping(s) must match -
-    /// <see cref="SourceAddress.Any"/> for "any channel" (the default until the user picks one), or a specific
-    /// 0-based channel. Trigger/Gate only, same filter as <see cref="SetEffect"/>; no-op if there's no Key mapping
-    /// yet or every match already has this channel.</summary>
-    public void SetKeyChannel(TargetRef target, int channel) => SetKeyChannels([target], channel);
-
-    public void SetKeyChannels(IReadOnlyCollection<TargetRef> targets, int channel)
+    /// <summary>Moves <paramref name="target"/> (its Key and every macro mapping) onto MIDI <paramref name="note"/>;
+    /// if another target already owns that note the two swap. No-op if it is already there.</summary>
+    public void SetNote(TargetRef target, int note)
     {
-        var matching = GetProjectCopy().Mappings.Where(m => targets.Contains(m.Target) && m.Mode is MappingMode.Trigger or MappingMode.Gate).ToList();
-        if (matching.Count == 0) return;
-        if (matching.All(m => m.Source.Channel == channel)) return;
-
-        MutateWithUndo(e =>
-        {
-            foreach (var m in e.Project.Mappings)
-            {
-                if (!targets.Contains(m.Target) || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
-                m.Source = m.Source with { Channel = channel };
-            }
-        });
-    }
-
-    /// <summary>Sets the MIDI note <paramref name="target"/>'s Key mapping(s) must match to the root ("C") of
-    /// the given octave (<paramref name="note"/> is that C's note number, e.g. 60 for C4). Trigger/Gate only, same
-    /// filter as <see cref="SetKeyChannel"/>; no-op if there's no Key mapping yet or every match already has this
-    /// note.</summary>
-    public void SetKeyOctave(TargetRef target, int note)
-    {
-        var matching = GetProjectCopy().Mappings.Where(m => m.Target == target && m.Mode is MappingMode.Trigger or MappingMode.Gate).ToList();
-        if (matching.Count == 0) return;
-        if (matching.All(m => m.Source.Number == note)) return;
-
-        MutateWithUndo(e =>
-        {
-            foreach (var m in e.Project.Mappings)
-            {
-                if (m.Target != target || m.Mode is not (MappingMode.Trigger or MappingMode.Gate)) continue;
-                m.Source = m.Source with { Number = note };
-            }
-        });
+        if (DefaultMacros.EffectTypeSourceOf(GetProjectCopy(), target) is not { } current || current.Number == note) return;
+        MutateWithUndo(e => DefaultMacros.MoveTo(e.Project, target, note));
     }
 
     public void Undo()

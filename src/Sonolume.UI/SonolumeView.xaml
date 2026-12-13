@@ -336,7 +336,7 @@
                                             </DataTemplate>
                                         </ComboBox.ItemTemplate>
                                     </ComboBox>
-                                    <ComboBox x:Name="ZoneChannelCombo" SelectionChanged="ChannelCombo_SelectionChanged">
+                                    <ComboBox x:Name="ZoneChannelCombo">
                                         <ComboBox.ItemTemplate>
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding Label}" />
@@ -363,7 +363,7 @@
                                             </DataTemplate>
                                         </ComboBox.ItemTemplate>
                                     </ComboBox>
-                                    <ComboBox x:Name="GroupChannelCombo" SelectionChanged="ChannelCombo_SelectionChanged">
+                                    <ComboBox x:Name="GroupChannelCombo">
                                         <ComboBox.ItemTemplate>
                                             <DataTemplate>
                                                 <TextBlock Text="{Binding Label}" />
@@ -388,8 +388,8 @@
 
                         <DockPanel x:Name="MultiKeyPanel" Visibility="Collapsed" Margin="0,0,0,16">
                             <TextBlock Text="Channel" Width="72" Style="{StaticResource FieldLabelTextStyle}" />
-                            <ComboBox x:Name="MultiChannelCombo" HorizontalAlignment="Right" SelectionChanged="MultiChannelCombo_SelectionChanged"
-                                      ToolTip="Key channel for every selected item (blank = they differ)">
+                            <ComboBox x:Name="MultiChannelCombo" HorizontalAlignment="Right"
+                                      ToolTip="Key channel is fixed by the note/channel convention">
                                 <ComboBox.ItemTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding Label}" />

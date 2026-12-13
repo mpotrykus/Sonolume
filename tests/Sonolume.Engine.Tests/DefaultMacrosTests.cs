@@ -39,47 +39,35 @@ public class DefaultMacrosTests
     }
 
     [Fact]
-    public void For_AssignsSameOffsetDifferentOctave_AcrossZones()
+    public void For_GivesEachTargetOneNote_AndEachRoleItsOwnChannel()
     {
         var project = Project.CreateEmpty();
         project.AddZone(new Zone { Id = "a", Name = "A" });
         project.AddZone(new Zone { Id = "b", Name = "B" });
         DefaultMacros.Sync(project);
 
+        foreach (var t in new[] { TargetRef.Zone("a"), TargetRef.Zone("b") })
+        {
+            var mine = project.Mappings.Where(m => m.Target == t).ToList();
+            Assert.Single(mine.Select(m => m.Source.Number).Distinct());
+            Assert.Equal(mine.Count, mine.Select(m => m.Source.Channel).Distinct().Count());
+        }
+
         var hueA = DefaultMacros.ParamSourceOf(project, TargetRef.Zone("a"), ParamId.Hue)!.Value;
         var hueB = DefaultMacros.ParamSourceOf(project, TargetRef.Zone("b"), ParamId.Hue)!.Value;
-
         Assert.Equal(hueA.Channel, hueB.Channel);
         Assert.NotEqual(hueA.Number, hueB.Number);
-        Assert.Equal(0, (hueB.Number - hueA.Number) % 12);
     }
 
     [Fact]
-    public void For_SpillsToNextChannel_WhenEveryOctaveOnAChannelIsTaken()
-    {
-        var project = Project.CreateEmpty();
-        for (int i = 0; i < 11; i++) project.AddZone(new Zone { Id = $"z{i}", Name = $"Z{i}" });
-        DefaultMacros.Sync(project);
-
-        var first = DefaultMacros.EffectTypeSourceOf(project, TargetRef.Zone("z0"))!.Value;
-        var eleventh = DefaultMacros.EffectTypeSourceOf(project, TargetRef.Zone("z10"))!.Value;
-
-        Assert.Equal(0, first.Channel);
-        Assert.Equal(1, eleventh.Channel);
-    }
-
-    [Fact]
-    public void For_SkipsOctave_ThatOverlapsAnExistingKeyNote()
+    public void For_SkipsNote_ThatAnotherTargetsKeyAlreadyUses()
     {
         var project = Project.CreateEmpty();
         project.AddZone(new Zone { Id = "kick", Name = "Kick" });
-
-        // A Key trigger note (any-channel wildcard, like SonolumeSession.AddZone creates) sitting inside what
-        // would otherwise be the second zone's octave (12-23).
         project.Mappings.Add(new Mapping
         {
             Id = "key-1",
-            Source = SourceAddress.Note(15),
+            Source = SourceAddress.Note(1, 5),
             Target = TargetRef.Zone("kick"),
             Param = ParamId.EffectIntensity,
             Mode = MappingMode.Gate,
@@ -88,12 +76,47 @@ public class DefaultMacrosTests
         project.AddZone(new Zone { Id = "snare", Name = "Snare" });
         DefaultMacros.Sync(project);
 
-        var snareType = DefaultMacros.EffectTypeSourceOf(project, TargetRef.Zone("snare"))!.Value;
-        Assert.True(snareType.Number < 12 || snareType.Number >= 24, $"Expected the snare's octave to skip notes 12-23, got {snareType.Number}.");
+        Assert.Equal(1, DefaultMacros.EffectTypeSourceOf(project, TargetRef.Zone("kick"))!.Value.Number);
+        Assert.NotEqual(1, DefaultMacros.EffectTypeSourceOf(project, TargetRef.Zone("snare"))!.Value.Number);
     }
 
     [Fact]
-    public void KeySourceOf_IsTheOctavesRootNote_OneBelowEffectType()
+    public void Sync_PinsTheKeyToItsTargetsNoteOnTheKeyChannel()
+    {
+        var project = Project.CreateEmpty();
+        project.AddZone(new Zone { Id = "strip", Name = "Strip" });
+        project.Mappings.Add(new Mapping
+        {
+            Id = "key", Source = SourceAddress.Note(40, SourceAddress.Any), Target = TargetRef.Zone("strip"), Mode = MappingMode.Gate,
+        });
+        DefaultMacros.Sync(project);
+
+        var target = TargetRef.Zone("strip");
+        Assert.Equal(40, DefaultMacros.EffectTypeSourceOf(project, target)!.Value.Number);
+        Assert.Equal(SourceAddress.Note(40, DefaultMacros.KeyChannel), project.Mappings.Single(m => m.Id == "key").Source);
+        Assert.Equal(DefaultMacros.KeySourceOf(project, target), project.Mappings.Single(m => m.Id == "key").Source);
+    }
+
+    [Fact]
+    public void MoveTo_SwapsWithTheTargetThatOwnsTheNote()
+    {
+        var project = Project.CreateEmpty();
+        project.AddZone(new Zone { Id = "a", Name = "A" });
+        project.AddZone(new Zone { Id = "b", Name = "B" });
+        DefaultMacros.Sync(project);
+        var a = TargetRef.Zone("a");
+        var b = TargetRef.Zone("b");
+        int noteA = DefaultMacros.EffectTypeSourceOf(project, a)!.Value.Number;
+        int noteB = DefaultMacros.EffectTypeSourceOf(project, b)!.Value.Number;
+
+        DefaultMacros.MoveTo(project, a, noteB);
+
+        Assert.Equal(noteB, DefaultMacros.EffectTypeSourceOf(project, a)!.Value.Number);
+        Assert.Equal(noteA, DefaultMacros.EffectTypeSourceOf(project, b)!.Value.Number);
+    }
+
+    [Fact]
+    public void KeySourceOf_IsTheTargetsNoteOnTheKeyChannel()
     {
         var project = Project.CreateEmpty();
         project.AddZone(new Zone { Id = "strip", Name = "Strip" });
@@ -103,13 +126,12 @@ public class DefaultMacrosTests
         var key = DefaultMacros.KeySourceOf(project, target)!.Value;
         var type = DefaultMacros.EffectTypeSourceOf(project, target)!.Value;
 
-        Assert.Equal(type.Channel, key.Channel);
-        Assert.Equal(type.Number - 1, key.Number);
-        Assert.Equal(0, key.Number % 12); // the octave's root is always "C"
+        Assert.Equal(DefaultMacros.KeyChannel, key.Channel);
+        Assert.Equal(type.Number, key.Number);
     }
 
     [Fact]
-    public void Sync_IsIdempotent_OnceATargetsKeyMappingSitsAtItsOctaveRoot()
+    public void Sync_IsIdempotent_OnceATargetsKeyMappingSitsOnItsNote()
     {
         var project = Project.CreateEmpty();
         project.AddZone(new Zone { Id = "strip", Name = "Strip" });
@@ -117,7 +139,7 @@ public class DefaultMacrosTests
 
         var target = TargetRef.Zone("strip");
         var key = DefaultMacros.KeySourceOf(project, target)!.Value;
-        // A Key mapping - like SonolumeSession.AddZone/Project.CreateDefault add - placed right at the root note
+        // A Key mapping - like SonolumeSession.AddZone/Project.CreateDefault add - placed right on the note
         // Sync itself just derived, exactly as it would exist in a saved-and-reloaded project.
         project.Mappings.Add(new Mapping
         {
