@@ -120,7 +120,7 @@
                         <DockPanel LastChildFill="True" DockPanel.Dock="Top" Margin="0,0,0,6">
                             <TextBlock Text="Zones" Style="{StaticResource SectionHeaderTextStyle}" VerticalAlignment="Center" />
                             <Button x:Name="AutoAssignButton" Content="&#xE8AB;" Margin="8,0,0,0" HorizontalAlignment="Left" Style="{StaticResource IconButtonStyle}" Click="AutoAssign_Click"
-                                    ToolTip="Auto-assign keys: give every zone, then every group, its own octave in list order" />
+                                    ToolTip="Auto-assign keys: one channel per top-level group, keeping Keys you already placed. Ctrl+click: re-lay out everything by group hierarchy, moving Keys. Shift+click: repack flat in list order." />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" DockPanel.Dock="Right">
                                 <StackPanel x:Name="MoveZoneButtons" Orientation="Horizontal" IsEnabled="False">
                                 <Button Content="&#xE74A;" Style="{StaticResource IconButtonStyle}" Click="MoveZoneTop_Click" ToolTip="Move to top (Ctrl+Shift+Up)" />

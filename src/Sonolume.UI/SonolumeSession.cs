@@ -225,7 +225,7 @@ public sealed class SonolumeSession : IDisposable
             Target = target,
             Param = ParamId.EffectIntensity,
             Mode = MappingMode.Gate,
-            EffectId = SolidEffect.TypeName,
+            EffectId = EffectSeeder.Suggest(e.Project, target),
             Transform = Transform.Identity,
         });
     }
@@ -304,7 +304,12 @@ public sealed class SonolumeSession : IDisposable
 
     public void ReorderGroups(IReadOnlyList<string> orderedIds) => MutateWithUndo(e => e.ReorderGroups(orderedIds));
 
-    public void AutoAssign() => MutateWithUndo(e => e.AutoAssign());
+    public AutoAssignReport AutoAssign(AutoAssignMode mode = AutoAssignMode.KeepKeys)
+    {
+        var report = new AutoAssignReport();
+        MutateWithUndo(e => report = e.AutoAssign(mode));
+        return report;
+    }
 
     public void RemoveGroup(string id) => MutateWithUndo(e => e.RemoveGroup(id));
 

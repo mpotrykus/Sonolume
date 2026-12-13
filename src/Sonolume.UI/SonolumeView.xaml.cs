@@ -906,7 +906,18 @@ public partial class SonolumeView : UserControl
     {
         try
         {
-            session.AutoAssign();
+            var report = session.AutoAssign(Keyboard.Modifiers switch
+            {
+                ModifierKeys.Shift => AutoAssignMode.Repack,
+                ModifierKeys.Control => AutoAssignMode.Relayout,
+                _ => AutoAssignMode.KeepKeys,
+            });
+            if (report.Notes.Count > 0)
+            {
+                var lines = report.Notes.Take(15).ToList();
+                if (report.Notes.Count > lines.Count) lines.Add($"...and {report.Notes.Count - lines.Count} more.");
+                AppDialog.ShowMessage(OwnerWindow, string.Join(Environment.NewLine, lines), "Auto-assign");
+            }
         }
         catch (Exception ex)
         {

@@ -105,10 +105,11 @@ public sealed class Engine
         RebuildRuntime();
     }
 
-    public void AutoAssign()
+    public AutoAssignReport AutoAssign(AutoAssignMode mode = AutoAssignMode.KeepKeys)
     {
-        DefaultMacros.AssignInOrder(Project);
+        var report = AutoAssigner.Run(Project, mode);
         RebuildRuntime();
+        return report;
     }
 
     public void RenameProject(string name)
