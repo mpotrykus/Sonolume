@@ -49,7 +49,8 @@ internal sealed class ZoneRuntime
         return false;
     }
 
-    /// <summary>Group composition: brightness, saturation, intensity multiply; hue adds; active ANDs.</summary>
+    /// <summary>Group composition: brightness, saturation, intensity multiply; hue adds; active ANDs. Speed, decay,
+    /// position, rotation and palette are not composable, so a group that has set one (non-default) overrides the zone's own.</summary>
     public ResolvedParams Resolve(float beatsPerSecond = 0f, double songBeats = 0.0, bool tempoSynced = false)
     {
         var p = Zone.Params;
@@ -69,21 +70,35 @@ internal sealed class ZoneRuntime
             intensity *= gp[ParamId.EffectIntensity];
         }
 
+        float speed = Inherit(ParamId.EffectSpeed);
+        float decay = Inherit(ParamId.EffectDecay);
+        float posX = Inherit(ParamId.PosX);
+        float posY = Inherit(ParamId.PosY);
+        float palette = Inherit(ParamId.PaletteIndex);
+        float rotation = Inherit(ParamId.EffectRotation);
+
         return new ResolvedParams(
             brightness,
             hue - MathF.Floor(hue),
             saturation,
             active,
             intensity,
-            p[ParamId.EffectSpeed],
-            p[ParamId.EffectDecay],
-            p[ParamId.PosX],
-            p[ParamId.PosY],
-            p[ParamId.PaletteIndex],
-            p[ParamId.EffectRotation],
+            speed,
+            decay,
+            posX,
+            posY,
+            palette,
+            rotation,
             beatsPerSecond,
             songBeats,
             tempoSynced);
+
+        float Inherit(ParamId id)
+        {
+            foreach (var g in GroupChain)
+                if (!g.Params.IsDefault(id)) return g.Params[id];
+            return p[id];
+        }
     }
 
     /// <summary>Starts <paramref name="effectId"/>: reuses (resets) an existing instance of the same type unless

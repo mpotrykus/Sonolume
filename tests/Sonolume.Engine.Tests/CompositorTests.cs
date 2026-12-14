@@ -65,7 +65,7 @@ public class CompositorTests
     }
 
     [Fact]
-    public void Pulse_Retriggered_LayersInsteadOfResetting()
+    public void Pulse_Retriggered_ResetsInPlace_DoesNotLayer()
     {
         var engine = new Engine(MakeOverlapProject("pulse"), instanceId: "overlap0001");
         engine.Push(MidiEvent.NoteOn(0, 40, 1f, 0));
@@ -76,7 +76,7 @@ public class CompositorTests
         engine.Tick(0f);
         var stacked = Color(engine.TakeFrame(full: true)!, "pad");
 
-        Assert.True(stacked.R > single.R, $"expected the second hit to add brightness on top of the first (single={single.R}), got {stacked.R}");
+        Assert.True(stacked.R <= single.R, $"expected the second hit to replace the first (single={single.R}), got {stacked.R}");
     }
 
     [Fact]
